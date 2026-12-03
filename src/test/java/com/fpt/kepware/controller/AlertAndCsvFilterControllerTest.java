@@ -263,5 +263,64 @@ class AlertAndCsvFilterControllerTest {
                 "time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure",
                 "2026-12-01T10:00:04Z,DemoChannel,Device1,CYCLE,90.0,20.0"
         );
+
+        // Dynamic filtering using a persisted ruleId from PostgreSQL
+        String ruleBody = """
+                {
+                  "name": "CsvFilterRule",
+                  "channelName": "DemoChannel",
+                  "assetName": "Device1",
+                  "ruleType": "MVEL",
+                  "severity": "WARNING",
+                  "mvelExpression": "Tag01_Temperature > 90.0"
+                }
+                """;
+        MvcResult createdRuleRes = mockMvc.perform(post("/api/alert-rules")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(ruleBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long savedRuleId = objectMapper.readTree(createdRuleRes.getResponse().getContentAsString()).get("id").asLong();
+
+        MvcResult resByRule = mockMvc.perform(multipart("/api/telemetry/filter/csv")
+                        .file(file)
+                        .param("ruleId", String.valueOf(savedRuleId)))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Rows", "4"))
+                .andExpect(header().string("X-Matched-Rows", "1"))
+                .andReturn();
+        assertThat(resByRule.getResponse().getContentAsString().lines().toList()).containsExactly(
+                "time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure",
+                "2026-12-01T10:00:06Z,DemoChannel,Device1,CYCLE,95.5,75.0"
+        );
+
+        // Dynamic filtering using structured conditionGroupJson
+        String conditionGroupJson = """
+                {
+                  "logic": "AND",
+                  "conditions": [
+                    { "signalName": "Tag01_Temperature", "operator": "LT", "value": 50.0 }
+                  ]
+                }
+                """;
+        MvcResult resByGroup = mockMvc.perform(multipart("/api/telemetry/filter/csv")
+                        .file(file)
+                        .param("conditionGroupJson", conditionGroupJson))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Rows", "4"))
+                .andExpect(header().string("X-Matched-Rows", "1"))
+                .andReturn();
+        assertThat(resByGroup.getResponse().getContentAsString().lines().toList()).containsExactly(
+                "time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure",
+                "2026-12-01T10:00:00Z,DemoChannel,Device1,CYCLE,40.0,60.0"
+        );
+
+        // Empty uploaded file -> 400 INVALID_REQUEST
+        MockMultipartFile emptyFile = new MockMultipartFile("file", "empty.csv", "text/csv", new byte[0]);
+        mockMvc.perform(multipart("/api/telemetry/filter/csv")
+                        .file(emptyFile)
+                        .param("expression", "Tag01_Temperature > 80.0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_REQUEST"));
     }
 }
