@@ -1,0 +1,89 @@
+spring:
+  application:
+    name: kepware
+  datasource:
+    url: "${DB_URL:jdbc:postgresql://127.0.0.1:5432/kepware_alerts}"
+    username: "${DB_USERNAME:postgres}"
+    password: "${DB_PASSWORD:replace-with-db-password}"
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        format_sql: false
+
+server:
+  port: 8080
+
+kepware:
+  base-url: "${KEPWARE_BASE_URL:https://127.0.0.1:57512/config/v1}"
+  username: "${KEPWARE_USERNAME:Administrator}"
+  password: "${KEPWARE_PASSWORD:replace-with-kepware-password}"
+  retry:
+    max-attempts: 3
+    initial-delay-ms: 300
+    multiplier: 2.0
+    max-delay-ms: 3000
+
+mqtt:
+  enabled: true
+  broker-url: "${MQTT_BROKER_URL:tcp://127.0.0.1:1883}"
+  client-id: "kepware-spring-subscriber"
+  username: "${MQTT_USERNAME:}"
+  password: "${MQTT_PASSWORD:}"
+  qos: 1
+  subscriptions:
+    - topic: "kepware/cycle"
+      mode: CYCLE
+    - topic: "kepware/onchange"
+      mode: ON_CHANGE
+  reconnect-delay-ms: 5000
+
+influxdb:
+  enabled: true
+  host: "${INFLUXDB3_HOST:http://127.0.0.1:8181}"
+  token: "${INFLUXDB3_TOKEN:replace-with-influxdb3-token}"
+  database: "kepware_telemetry"
+  table: "device_telemetry"
+
+telemetry:
+  expected-tags-per-device: 10
+  require-complete-snapshot: true
+
+opcua:
+  enabled: true
+  endpoint-url: "${OPCUA_ENDPOINT_URL:opc.tcp://127.0.0.1:49320}"
+  security-policy: "None"
+  username: "${OPCUA_USERNAME:}"
+  password: "${OPCUA_PASSWORD:}"
+  namespace-index: 2
+  request-timeout-ms: 5000
+
+cache:
+  ttl-seconds: 60
+  max-size: 500
+
+alerts:
+  enabled: true
+  validate-signals-against-kepware: false
+  storage:
+    postgres-alerts-enabled: true
+    influxdb-alerts-enabled: true
+    influxdb-table: "asset_alerts"
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p [%X{correlationId:--}] %logger{36} : %m %kvp%n"
+
+---
+spring:
+  config:
+    activate:
+      on-profile: json-logs
+
+logging:
+  structured:
+    format:
+      console: ecs

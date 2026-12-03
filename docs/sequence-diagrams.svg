@@ -1,0 +1,336 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2200 1540" width="2200" height="1540" font-family="Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#111"/>
+    </marker>
+    <style>
+      .title { font-size: 24px; font-weight: 700; fill: #111; text-anchor: middle; }
+      .box { fill: #fff; stroke: #111; stroke-width: 1.6; }
+      .box-accent { fill: #eef6ff; stroke: #1d4ed8; stroke-width: 1.8; }
+      .box-text { font-size: 14px; font-weight: 600; fill: #111; text-anchor: middle; dominant-baseline: middle; }
+      .lifeline { stroke: #444; stroke-width: 1.2; stroke-dasharray: 6,5; }
+      .act { fill: #fff; stroke: #111; stroke-width: 1.4; }
+      .msg { stroke: #111; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .ret { stroke: #111; stroke-width: 1.4; stroke-dasharray: 5,4; fill: none; marker-end: url(#arrow); }
+      .label { font-size: 12.5px; fill: #111; text-anchor: middle; }
+      .label-left { font-size: 12px; fill: #111; text-anchor: start; }
+      .note-box { fill: #fafafa; stroke: #555; stroke-width: 1.2; }
+      .panel-border { fill: #fff; stroke: #e5e7eb; stroke-width: 1.5; rx: 8; }
+      .badge { font-size: 12px; font-weight: 700; fill: #1d4ed8; }
+    </style>
+  </defs>
+
+  <rect width="2200" height="1540" fill="#ffffff"/>
+
+  <!-- ===================== PANEL 1: READ (Top-Left) ===================== -->
+  <g transform="translate(20, 20)">
+    <rect class="panel-border" x="0" y="0" width="1060" height="470"/>
+    <text class="title" x="530" y="38">READ</text>
+
+    <!-- Lifelines -->
+    <line class="lifeline" x1="110" y1="100" x2="110" y2="440"/>
+    <line class="lifeline" x1="320" y1="100" x2="320" y2="440"/>
+    <line class="lifeline" x1="530" y1="100" x2="530" y2="440"/>
+    <line class="lifeline" x1="740" y1="100" x2="740" y2="440"/>
+    <line class="lifeline" x1="950" y1="100" x2="950" y2="440"/>
+
+    <!-- Actors -->
+    <rect class="box" x="45" y="60" width="130" height="40"/><text class="box-text" x="110" y="80">Caller</text>
+    <rect class="box" x="255" y="60" width="130" height="40"/><text class="box-text" x="320" y="80">Controller</text>
+    <rect class="box" x="465" y="60" width="130" height="40"/><text class="box-text" x="530" y="80">Service</text>
+    <rect class="box" x="675" y="60" width="130" height="40"/><text class="box-text" x="740" y="80">KepwareClient</text>
+    <rect class="box" x="885" y="60" width="130" height="40"/><text class="box-text" x="950" y="80">Kepware</text>
+
+    <!-- Activations -->
+    <rect class="act" x="104" y="135" width="12" height="260"/>
+    <rect class="act" x="314" y="145" width="12" height="245"/>
+    <rect class="act" x="524" y="175" width="12" height="190"/>
+    <rect class="act" x="734" y="205" width="12" height="130"/>
+    <rect class="act" x="944" y="235" width="12" height="65"/>
+
+    <!-- Messages -->
+    <line class="msg" x1="116" y1="150" x2="314" y2="150"/>
+    <text class="label" x="215" y="142">GET /api/{object}[/{name}]</text>
+
+    <line class="msg" x1="326" y1="180" x2="524" y2="180"/>
+    <text class="label" x="425" y="172">get...()</text>
+
+    <line class="msg" x1="536" y1="210" x2="734" y2="210"/>
+    <text class="label" x="635" y="202">get() / list()</text>
+
+    <line class="msg" x1="746" y1="240" x2="944" y2="240"/>
+    <text class="label" x="845" y="232">GET {item} or {collection}</text>
+
+    <line class="ret" x1="944" y1="290" x2="746" y2="290"/>
+    <text class="label" x="845" y="282">200 + JSON</text>
+
+    <line class="ret" x1="734" y1="325" x2="536" y2="325"/>
+    <text class="label" x="635" y="317">object / list</text>
+
+    <line class="ret" x1="524" y1="355" x2="326" y2="355"/>
+    <text class="label" x="425" y="347">object / list</text>
+
+    <line class="ret" x1="314" y1="385" x2="116" y2="385"/>
+    <text class="label" x="215" y="377">200 + data</text>
+  </g>
+
+  <!-- ===================== PANEL 2: DELETE (Top-Right) ===================== -->
+  <g transform="translate(1120, 20)">
+    <rect class="panel-border" x="0" y="0" width="1060" height="470"/>
+    <text class="title" x="530" y="38">DELETE</text>
+
+    <line class="lifeline" x1="110" y1="100" x2="110" y2="440"/>
+    <line class="lifeline" x1="320" y1="100" x2="320" y2="440"/>
+    <line class="lifeline" x1="530" y1="100" x2="530" y2="440"/>
+    <line class="lifeline" x1="740" y1="100" x2="740" y2="440"/>
+    <line class="lifeline" x1="950" y1="100" x2="950" y2="440"/>
+
+    <rect class="box" x="45" y="60" width="130" height="40"/><text class="box-text" x="110" y="80">Caller</text>
+    <rect class="box" x="255" y="60" width="130" height="40"/><text class="box-text" x="320" y="80">Controller</text>
+    <rect class="box" x="465" y="60" width="130" height="40"/><text class="box-text" x="530" y="80">Service</text>
+    <rect class="box" x="675" y="60" width="130" height="40"/><text class="box-text" x="740" y="80">KepwareClient</text>
+    <rect class="box" x="885" y="60" width="130" height="40"/><text class="box-text" x="950" y="80">Kepware</text>
+
+    <rect class="act" x="104" y="135" width="12" height="260"/>
+    <rect class="act" x="314" y="145" width="12" height="245"/>
+    <rect class="act" x="524" y="175" width="12" height="190"/>
+    <rect class="act" x="734" y="205" width="12" height="130"/>
+    <rect class="act" x="944" y="235" width="12" height="65"/>
+
+    <line class="msg" x1="116" y1="150" x2="314" y2="150"/>
+    <text class="label" x="215" y="142">DELETE /api/{object}/{name}</text>
+
+    <line class="msg" x1="326" y1="180" x2="524" y2="180"/>
+    <text class="label" x="425" y="172">delete...()</text>
+
+    <line class="msg" x1="536" y1="210" x2="734" y2="210"/>
+    <text class="label" x="635" y="202">delete()</text>
+
+    <line class="msg" x1="746" y1="240" x2="944" y2="240"/>
+    <text class="label" x="845" y="232">DELETE {item}</text>
+
+    <line class="ret" x1="944" y1="290" x2="746" y2="290"/>
+    <text class="label" x="845" y="282">OK (or 404 confirm)</text>
+
+    <line class="ret" x1="734" y1="325" x2="536" y2="325"/>
+    <text class="label" x="635" y="317">OK</text>
+
+    <line class="ret" x1="524" y1="355" x2="326" y2="355"/>
+    <text class="label" x="425" y="347">OK</text>
+
+    <line class="ret" x1="314" y1="385" x2="116" y2="385"/>
+    <text class="label" x="215" y="377">204 No Content</text>
+  </g>
+
+  <!-- ===================== PANEL 3: CREATE (Middle-Left) ===================== -->
+  <g transform="translate(20, 520)">
+    <rect class="panel-border" x="0" y="0" width="1060" height="470"/>
+    <text class="title" x="530" y="38">CREATE</text>
+
+    <line class="lifeline" x1="110" y1="100" x2="110" y2="445"/>
+    <line class="lifeline" x1="320" y1="100" x2="320" y2="445"/>
+    <line class="lifeline" x1="530" y1="100" x2="530" y2="445"/>
+    <line class="lifeline" x1="740" y1="100" x2="740" y2="445"/>
+    <line class="lifeline" x1="950" y1="100" x2="950" y2="445"/>
+
+    <rect class="box" x="45" y="60" width="130" height="40"/><text class="box-text" x="110" y="80">Caller</text>
+    <rect class="box" x="255" y="60" width="130" height="40"/><text class="box-text" x="320" y="80">Controller</text>
+    <rect class="box" x="465" y="60" width="130" height="40"/><text class="box-text" x="530" y="80">Service</text>
+    <rect class="box" x="675" y="60" width="130" height="40"/><text class="box-text" x="740" y="80">KepwareClient</text>
+    <rect class="box" x="885" y="60" width="130" height="40"/><text class="box-text" x="950" y="80">Kepware</text>
+
+    <rect class="act" x="104" y="135" width="12" height="285"/>
+    <rect class="act" x="314" y="145" width="12" height="270"/>
+    <rect class="act" x="524" y="175" width="12" height="220"/>
+    <rect class="act" x="734" y="205" width="12" height="165"/>
+    <rect class="act" x="944" y="230" width="12" height="120"/>
+
+    <line class="msg" x1="116" y1="150" x2="314" y2="150"/>
+    <text class="label" x="215" y="142">POST /api/{object}</text>
+
+    <line class="msg" x1="326" y1="180" x2="524" y2="180"/>
+    <text class="label" x="425" y="172">@Valid -> create...()</text>
+
+    <line class="msg" x1="536" y1="210" x2="734" y2="210"/>
+    <text class="label" x="635" y="202">request -> JSON, create()</text>
+
+    <line class="msg" x1="746" y1="238" x2="944" y2="238"/>
+    <text class="label" x="845" y="230">POST {collection}</text>
+
+    <line class="ret" x1="944" y1="268" x2="746" y2="268"/>
+    <text class="label" x="845" y="260">OK</text>
+
+    <line class="msg" x1="746" y1="305" x2="944" y2="305"/>
+    <text class="label" x="845" y="297">GET {item}/{name}</text>
+
+    <line class="ret" x1="944" y1="338" x2="746" y2="338"/>
+    <text class="label" x="845" y="330">created object</text>
+
+    <line class="ret" x1="734" y1="365" x2="536" y2="365"/>
+    <text class="label" x="635" y="357">object</text>
+
+    <line class="ret" x1="524" y1="390" x2="326" y2="390"/>
+    <text class="label" x="425" y="382">object</text>
+
+    <line class="ret" x1="314" y1="412" x2="116" y2="412"/>
+    <text class="label" x="215" y="404">201 + object</text>
+  </g>
+
+  <!-- ===================== PANEL 4: READ DATA (Middle-Right) ===================== -->
+  <g transform="translate(1120, 520)">
+    <rect class="panel-border" x="0" y="0" width="1060" height="470"/>
+    <text class="title" x="530" y="38">READ &amp; EXPORT DATA (InfluxDB 3 Core)</text>
+    <text class="badge" x="885" y="34">UPDATED</text>
+
+    <line class="lifeline" x1="130" y1="100" x2="130" y2="445"/>
+    <line class="lifeline" x1="400" y1="100" x2="400" y2="445"/>
+    <line class="lifeline" x1="690" y1="100" x2="690" y2="445"/>
+    <line class="lifeline" x1="950" y1="100" x2="950" y2="445"/>
+
+    <rect class="box" x="65" y="60" width="130" height="40"/><text class="box-text" x="130" y="80">Caller</text>
+    <rect class="box-accent" x="310" y="60" width="180" height="40"/><text class="box-text" x="400" y="80">TelemetryController</text>
+    <rect class="box-accent" x="585" y="60" width="210" height="40"/><text class="box-text" x="690" y="80">InfluxDbTelemetryService</text>
+    <rect class="box" x="885" y="60" width="130" height="40"/><text class="box-text" x="950" y="80">InfluxDB 3 Core</text>
+
+    <rect class="act" x="124" y="135" width="12" height="275"/>
+    <rect class="act" x="394" y="150" width="12" height="250"/>
+    <rect class="act" x="684" y="190" width="12" height="175"/>
+    <rect class="act" x="944" y="230" width="12" height="100"/>
+
+    <line class="msg" x1="136" y1="158" x2="394" y2="158"/>
+    <text class="label" x="265" y="138">GET /api/telemetry/query | /export/csv</text>
+    <text class="label" x="265" y="152">?device=Device1&amp;mode=ON_CHANGE&amp;range=-15m</text>
+
+    <line class="msg" x1="406" y1="198" x2="684" y2="198"/>
+    <text class="label" x="545" y="190">queryRecent(...) / queryForExport(...)</text>
+
+    <line class="msg" x1="696" y1="242" x2="944" y2="242"/>
+    <text class="label" x="820" y="220">SQL over Arrow Flight:</text>
+    <text class="label" x="820" y="235">SELECT * FROM device_telemetry WHERE ...</text>
+
+    <line class="ret" x1="944" y1="315" x2="696" y2="315"/>
+    <text class="label" x="820" y="294">Wide SQL rows</text>
+    <text class="label" x="820" y="309">(1 row = time + all 10 tags)</text>
+
+    <line class="ret" x1="684" y1="358" x2="406" y2="358"/>
+    <text class="label" x="545" y="350">List&lt;Map&lt;String, Object&gt;&gt;</text>
+
+    <line class="ret" x1="394" y1="395" x2="136" y2="395"/>
+    <text class="label" x="265" y="387">200 + JSON rows or UTF-8 CSV download</text>
+  </g>
+
+  <!-- ===================== PANEL 5: UPDATE (Bottom-Left) ===================== -->
+  <g transform="translate(20, 1020)">
+    <rect class="panel-border" x="0" y="0" width="1060" height="500"/>
+    <text class="title" x="530" y="38">UPDATE</text>
+
+    <line class="lifeline" x1="110" y1="100" x2="110" y2="480"/>
+    <line class="lifeline" x1="320" y1="100" x2="320" y2="480"/>
+    <line class="lifeline" x1="530" y1="100" x2="530" y2="480"/>
+    <line class="lifeline" x1="740" y1="100" x2="740" y2="480"/>
+    <line class="lifeline" x1="950" y1="100" x2="950" y2="480"/>
+
+    <rect class="box" x="45" y="60" width="130" height="40"/><text class="box-text" x="110" y="80">Caller</text>
+    <rect class="box" x="255" y="60" width="130" height="40"/><text class="box-text" x="320" y="80">Controller</text>
+    <rect class="box" x="465" y="60" width="130" height="40"/><text class="box-text" x="530" y="80">Service</text>
+    <rect class="box" x="675" y="60" width="130" height="40"/><text class="box-text" x="740" y="80">KepwareClient</text>
+    <rect class="box" x="885" y="60" width="130" height="40"/><text class="box-text" x="950" y="80">Kepware</text>
+
+    <rect class="act" x="104" y="130" width="12" height="330"/>
+    <rect class="act" x="314" y="140" width="12" height="315"/>
+    <rect class="act" x="524" y="168" width="12" height="265"/>
+    <rect class="act" x="734" y="196" width="12" height="215"/>
+    <rect class="act" x="944" y="218" width="12" height="175"/>
+
+    <line class="msg" x1="116" y1="145" x2="314" y2="145"/>
+    <text class="label" x="215" y="137">PUT /api/{object}/{oldName}</text>
+
+    <line class="msg" x1="326" y1="173" x2="524" y2="173"/>
+    <text class="label" x="425" y="165">@Valid -> update...()</text>
+
+    <line class="msg" x1="536" y1="200" x2="734" y2="200"/>
+    <text class="label" x="635" y="192">request -> JSON, update()</text>
+
+    <line class="msg" x1="746" y1="225" x2="944" y2="225"/>
+    <text class="label" x="845" y="218">GET {item}/{oldName}</text>
+
+    <line class="ret" x1="944" y1="255" x2="746" y2="255"/>
+    <text class="label" x="845" y="248">PROJECT_ID</text>
+
+    <line class="msg" x1="746" y1="292" x2="944" y2="292"/>
+    <text class="label" x="845" y="275">PUT {item}/{oldName}</text>
+    <text class="label" x="845" y="288">(body + PROJECT_ID)</text>
+
+    <line class="ret" x1="944" y1="322" x2="746" y2="322"/>
+    <text class="label" x="845" y="315">OK</text>
+
+    <line class="msg" x1="746" y1="354" x2="944" y2="354"/>
+    <text class="label" x="845" y="346">GET {item}/{newName}</text>
+
+    <line class="ret" x1="944" y1="384" x2="746" y2="384"/>
+    <text class="label" x="845" y="376">updated object</text>
+
+    <line class="ret" x1="734" y1="408" x2="536" y2="408"/>
+    <text class="label" x="635" y="400">object</text>
+
+    <line class="ret" x1="524" y1="430" x2="326" y2="430"/>
+    <text class="label" x="425" y="422">object</text>
+
+    <line class="ret" x1="314" y1="452" x2="116" y2="452"/>
+    <text class="label" x="215" y="444">200 + updated object</text>
+  </g>
+
+  <!-- ===================== PANEL 6: WRITE DATA (Bottom-Right) ===================== -->
+  <g transform="translate(1120, 1020)">
+    <rect class="panel-border" x="0" y="0" width="1060" height="500"/>
+    <text class="title" x="530" y="38">WRITE DATA (CYCLE &amp; ON_CHANGE — No Telegraf)</text>
+    <text class="badge" x="885" y="34">UPDATED</text>
+
+    <line class="lifeline" x1="100" y1="100" x2="100" y2="480"/>
+    <line class="lifeline" x1="310" y1="100" x2="310" y2="480"/>
+    <line class="lifeline" x1="525" y1="100" x2="525" y2="480"/>
+    <line class="lifeline" x1="745" y1="100" x2="745" y2="480"/>
+    <line class="lifeline" x1="965" y1="100" x2="965" y2="480"/>
+
+    <rect class="box" x="25" y="60" width="150" height="40"/><text class="box-text" x="100" y="80">Simulator (2x10 Tags)</text>
+    <rect class="box" x="235" y="60" width="150" height="40"/><text class="box-text" x="310" y="80">Kepware IoT GW</text>
+    <rect class="box" x="455" y="60" width="140" height="40"/><text class="box-text" x="525" y="80">Mosquitto</text>
+    <rect class="box-accent" x="655" y="60" width="180" height="40"/><text class="box-text" x="745" y="80">Spring Boot Pipeline</text>
+    <rect class="box" x="895" y="60" width="140" height="40"/><text class="box-text" x="965" y="80">InfluxDB 3 Core</text>
+
+    <rect class="act" x="94" y="135" width="12" height="50"/>
+    <rect class="act" x="304" y="145" width="12" height="145"/>
+    <rect class="act" x="519" y="245" width="12" height="75"/>
+    <rect class="act" x="739" y="295" width="12" height="165"/>
+    <rect class="act" x="959" y="405" width="12" height="50"/>
+
+    <line class="msg" x1="106" y1="155" x2="304" y2="155"/>
+    <text class="label" x="205" y="136">scan 10 tags/device</text>
+    <text class="label" x="205" y="150">(RAMP/SINE/RANDOM/R0001..7)</text>
+
+    <!-- Note over Kepware -->
+    <rect class="note-box" x="175" y="175" width="275" height="62" rx="4"/>
+    <text class="label-left" x="184" y="195">CYCLE (2s): all 20 tags -&gt; kepware/cycle</text>
+    <text class="label-left" x="184" y="213">ON_CHANGE: changed tag(s) -&gt;</text>
+    <text class="label-left" x="184" y="229">kepware/onchange</text>
+
+    <line class="msg" x1="316" y1="262" x2="519" y2="262"/>
+    <text class="label" x="418" y="254">MQTT publish JSON (QoS 1)</text>
+
+    <line class="msg" x1="531" y1="305" x2="739" y2="305"/>
+    <text class="label" x="635" y="297">deliver (kepware/cycle | onchange)</text>
+
+    <!-- Note over Spring Boot -->
+    <rect class="note-box" x="570" y="320" width="350" height="76" rx="4"/>
+    <text class="label-left" x="580" y="339">1. KepwarePayloadParser: q=true, normalize double</text>
+    <text class="label-left" x="580" y="357">2. DeviceSnapshotCache: merge -&gt; full 10-tag state</text>
+    <text class="label-left" x="580" y="375">3. Skip if &lt;10 tags; else build 1 Point (all 10 fields)</text>
+    <text class="label-left" x="580" y="390">   tags: channel, device, publish_mode</text>
+
+    <line class="msg" x1="751" y1="420" x2="959" y2="420"/>
+    <text class="label" x="855" y="412">writePoint(10 fields, ts)</text>
+
+    <line class="ret" x1="959" y1="450" x2="751" y2="450"/>
+    <text class="label" x="855" y="442">204 row saved (10 columns)</text>
+  </g>
+</svg>

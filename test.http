@@ -1,0 +1,522 @@
+### List all channels in the Kepware project
+GET http://localhost:8080/api/channels
+
+### Get one channel by its name
+GET http://localhost:8080/api/channels/DemoChannel
+
+### Create a new channel with a driver
+POST http://localhost:8080/api/channels HTTP/1.1
+Content-Type: application/json
+Accept: application/json
+Connection: close
+
+{
+  "common.ALLTYPES_NAME": "DemoChannel1",
+  "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Simulator"
+}
+
+### Update a channel's name or driver
+PUT http://localhost:8080/api/channels/DemoChannel1
+Content-Type: application/json
+Accept: application/json
+
+{
+  "common.ALLTYPES_NAME": "DemoChannel2",
+  "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Simulator"
+}
+
+### Delete a channel and everything inside it
+DELETE http://localhost:8080/api/channels/DemoChannel2
+
+### Register an asset (creates a Kepware device)
+POST http://localhost:8080/api/assets
+Content-Type: application/json
+Accept: application/json
+
+{
+  "channelName": "DemoChannel1",
+  "assetName": "Asset001",
+  "driver": "Simulator",
+  "deviceModel": 0,
+  "deviceId": "1"
+}
+
+### Update an asset's name or device settings
+PUT http://localhost:8080/api/assets/Asset001
+Content-Type: application/json
+Accept: application/json
+
+{
+  "channelName": "DemoChannel1",
+  "assetName": "Asset002",
+  "driver": "Simulator",
+  "deviceModel": 0,
+  "deviceId": "2"
+}
+
+### Delete an asset from the given channel
+DELETE http://localhost:8080/api/assets/Asset002?channelName=DemoChannel1
+Accept: application/json
+
+### Create a signal group under an asset
+POST http://localhost:8080/api/assets/Asset001/signal-groups
+Content-Type: application/json
+Accept: application/json
+
+{
+  "channelName": "Channel1",
+  "assetName": "Asset001",
+  "groupName": "TemperatureSignals",
+  "description": "Temperature signals for Asset001"
+}
+
+### Create a signal inside a signal group
+POST http://localhost:8080/api/assets/Asset001/signal-groups/TemperatureSignals/signals
+Content-Type: application/json
+Accept: application/json
+
+{
+  "channelName": "Channel1",
+  "assetName": "Asset001",
+  "groupName": "TemperatureSignals",
+  "signalName": "CurrentTemperature",
+  "address": "R5",
+  "dataType": 8,
+  "readWriteAccess": 1,
+  "scanRateMilliseconds": 1000,
+  "description": "Current asset temperature"
+}
+
+### Update a signal's name, address or settings
+PUT http://localhost:8080/api/assets/Asset001/signal-groups/TemperatureSignals/signals/CurrentTemperature
+Content-Type: application/json
+Accept: application/json
+
+{
+  "channelName": "Channel1",
+  "assetName": "Asset001",
+  "groupName": "TemperatureSignals",
+  "signalName": "AssetTemperature",
+  "address": "R6",
+  "dataType": 8,
+  "readWriteAccess": 1,
+  "scanRateMilliseconds": 1000,
+  "description": "Updated asset temperature signal"
+}
+
+### Update a signal group's name or description
+PUT http://localhost:8080/api/assets/Asset001/signal-groups/TemperatureSignals
+Content-Type: application/json
+Accept: application/json
+
+{
+  "channelName": "Channel1",
+  "assetName": "Asset001",
+  "groupName": "ProcessSignals",
+  "description": "Process signals for Asset001"
+}
+
+### Delete one signal from a signal group
+DELETE http://localhost:8080/api/assets/Asset001/signal-groups/ProcessSignals/signals/AssetTemperature?channelName=Channel1
+Accept: application/json
+
+### Delete the signal group and all its signals
+DELETE http://localhost:8080/api/assets/Asset001/signal-groups/ProcessSignals?channelName=Channel1
+Accept: application/json
+
+### Create an MQTT client that publishes on cycle
+POST http://localhost:8080/api/iot-gateway/mqtt-clients
+Content-Type: application/json
+
+{
+  "name": "MqttCycle",
+  "url": "tcp://localhost:1883",
+  "topic": "kepware/cycle",
+  "qos": 1,
+  "publishMode": "CYCLE",
+  "publishRateMs": 1000,
+  "enabled": true
+}
+
+### Create an MQTT client that publishes on change
+POST http://localhost:8080/api/iot-gateway/mqtt-clients
+Content-Type: application/json
+
+{
+  "name": "MqttOnChange",
+  "url": "tcp://localhost:1883",
+  "topic": "kepware/onchange",
+  "qos": 1,
+  "publishMode": "ON_CHANGE",
+  "publishRateMs": 500,
+  "enabled": true
+}
+
+### List all MQTT clients in the IoT Gateway
+GET http://localhost:8080/api/iot-gateway/mqtt-clients
+
+### Update an MQTT client's settings or publish mode
+PUT http://localhost:8080/api/iot-gateway/mqtt-clients/MqttCycle
+Content-Type: application/json
+
+{
+  "name": "MqttCycle",
+  "url": "tcp://localhost:1883",
+  "topic": "kepware/cycle",
+  "publishMode": "ON_CHANGE"
+}
+
+### Delete an MQTT client from the IoT Gateway
+DELETE http://localhost:8080/api/iot-gateway/mqtt-clients/MqttOnChange
+
+### Create a REST server in the IoT Gateway
+POST http://localhost:8080/api/iot-gateway/rest-servers
+Content-Type: application/json
+
+{
+  "name": "RestServer1",
+  "networkAdapter": "Localhost only",
+  "port": 39320,
+  "useHttps": false,
+  "enableWriteEndpoint": false,
+  "allowAnonymousLogin": true,
+  "enabled": true
+}
+
+### List all REST servers in the IoT Gateway
+GET http://localhost:8080/api/iot-gateway/rest-servers
+
+### Delete a REST server from the IoT Gateway
+DELETE http://localhost:8080/api/iot-gateway/rest-servers/RestServer1
+
+### Add a tag to an MQTT client
+POST http://localhost:8080/api/iot-gateway/mqtt-clients/MqttCycle/iot-items
+Content-Type: application/json
+
+{
+  "serverTag": "Channel1.Asset001.TemperatureSignals.CurrentTemperature",
+  "publishMode": "CYCLE",
+  "scanRateMs": 1000
+}
+
+### Add a tag to a REST server
+POST http://localhost:8080/api/iot-gateway/rest-servers/RestServer1/iot-items
+Content-Type: application/json
+
+{
+  "serverTag": "Channel1.Asset001.TemperatureSignals.CurrentTemperature",
+  "publishMode": "ON_CHANGE",
+  "scanRateMs": 1000,
+  "deadbandPercent": 0.5
+}
+
+### List all tags published by an MQTT client
+GET http://localhost:8080/api/iot-gateway/mqtt-clients/MqttCycle/iot-items
+
+### Remove a tag from an MQTT client
+DELETE http://localhost:8080/api/iot-gateway/mqtt-clients/MqttCycle/iot-items/Channel1_Asset001_TemperatureSignals_CurrentTemperature
+
+### ============================================================
+### Telemetry Ingestion, InfluxDB 3 SQL Query & CSV Export
+### ============================================================
+
+### Check MQTT connection, InfluxDB 3 write counters, and live 10-tag snapshots
+GET http://localhost:8080/api/telemetry/status
+Accept: application/json
+
+### Inspect current in-memory 10-tag snapshots per device
+GET http://localhost:8080/api/telemetry/snapshots
+Accept: application/json
+
+### Clear in-memory 10-tag snapshot cache
+DELETE http://localhost:8080/api/telemetry/snapshots
+
+### Query recent CYCLE data points for Device1 from InfluxDB 3 (SQL, each row has all 10 tags)
+GET http://localhost:8080/api/telemetry/query?device=Device1&mode=CYCLE&range=-15m&limit=10
+Accept: application/json
+
+### Query recent ON_CHANGE data points for Device1 from InfluxDB 3 (SQL, each row has all 10 tags)
+GET http://localhost:8080/api/telemetry/query?device=Device1&mode=ON_CHANGE&range=-15m&limit=10
+Accept: application/json
+
+### Query recent data points for Device2 (both modes)
+GET http://localhost:8080/api/telemetry/query?device=Device2&range=-15m&limit=10
+Accept: application/json
+
+### Export Device1 telemetry (last 1 hour) from InfluxDB 3 to CSV
+GET http://localhost:8080/api/telemetry/export/csv?device=Device1&range=-1h&limit=10000
+Accept: text/csv
+
+### Export ON_CHANGE telemetry for a specific UTC time window to CSV
+GET http://localhost:8080/api/telemetry/export/csv?device=Device1&mode=ON_CHANGE&start=2026-11-26T00:00:00Z&stop=2026-11-26T23:59:59Z&limit=10000
+Accept: text/csv
+
+### ============================================================
+### OPC-UA Tag Read/Write & Asset Enable/Disable (Eclipse Milo)
+### ============================================================
+
+### Check OPC-UA client connection status
+GET http://localhost:8080/api/opcua/status
+Accept: application/json
+
+### Read a single tag by full OPC-UA nodeId
+GET http://localhost:8080/api/opcua/tags?nodeId=ns=2;s=DemoChannel.Device1.Sensors.Tag01_Temperature
+Accept: application/json
+
+### Read a single tag by channel, device, and tag path
+GET http://localhost:8080/api/opcua/tags?channel=DemoChannel&device=Device1&tag=Sensors.Tag04_MotorSpeed
+Accept: application/json
+
+### Batch read multiple tags in one OPC-UA round-trip
+POST http://localhost:8080/api/opcua/tags/read
+Content-Type: application/json
+Accept: application/json
+
+{
+  "nodeIds": [
+    "ns=2;s=DemoChannel.Device1.Sensors.Tag01_Temperature",
+    "ns=2;s=DemoChannel.Device1.Sensors.Tag02_Pressure",
+    "ns=2;s=DemoChannel.Device1.Sensors.Tag04_MotorSpeed"
+  ]
+}
+
+### Write a value to a writable tag (auto-detects OPC-UA DataType)
+POST http://localhost:8080/api/opcua/tags/write
+Content-Type: application/json
+Accept: application/json
+
+{
+  "nodeId": "ns=2;s=DemoChannel.Device1.Sensors.Tag04_MotorSpeed",
+  "value": 1500
+}
+
+### Check whether an asset is currently enabled in Kepware (_System._Enabled)
+GET http://localhost:8080/api/assets/Device1/status?channelName=DemoChannel
+Accept: application/json
+
+### Disable an asset at runtime via OPC-UA write (_System._Enabled = false)
+PUT http://localhost:8080/api/assets/Device1/disable?channelName=DemoChannel
+Accept: application/json
+
+### Re-enable an asset at runtime via OPC-UA write (_System._Enabled = true)
+PUT http://localhost:8080/api/assets/Device1/enable?channelName=DemoChannel
+Accept: application/json
+
+### ============================================================
+### Local Caffeine Cache Stats, Flush & Structured Error Tracing
+### ============================================================
+
+### Inspect Caffeine metadata cache hit/miss counters
+GET http://localhost:8080/api/cache/stats
+Accept: application/json
+
+### Clear all local metadata caches manually
+DELETE http://localhost:8080/api/cache
+Accept: application/json
+
+### Test structured ApiError (404) + X-Correlation-Id header echo
+GET http://localhost:8080/api/channels/DoesNotExist
+X-Correlation-Id: trace-demo-001
+Accept: application/json
+
+### ============================================================
+### Alert Rules CRUD (Multi-Condition & MVEL Business Rules)
+### ============================================================
+
+### Validate a structured recursive multi-condition rule (preview transpiled MVEL)
+POST http://localhost:8080/api/alert-rules/validate
+Content-Type: application/json
+Accept: application/json
+
+{
+  "ruleType": "STRUCTURED",
+  "conditionGroup": {
+    "logic": "OR",
+    "conditions": [
+      { "signalName": "Tag03_Vibration", "operator": "GT", "value": 8.5 }
+    ],
+    "groups": [
+      {
+        "logic": "AND",
+        "conditions": [
+          { "signalName": "Tag01_Temperature", "operator": "GT", "value": 80.0 },
+          { "signalName": "Tag02_Pressure", "operator": "GTE", "value": 50.0 }
+        ]
+      }
+    ]
+  }
+}
+
+### Create a STRUCTURED multi-condition alert rule
+POST http://localhost:8080/api/alert-rules
+Content-Type: application/json
+Accept: application/json
+
+{
+  "name": "HighTempAndPressureOrVibration",
+  "description": "Alert when (temp > 80 AND pressure >= 50) OR vibration > 8.5",
+  "channelName": "DemoChannel",
+  "assetName": "Device1",
+  "ruleType": "STRUCTURED",
+  "severity": "CRITICAL",
+  "conditionGroup": {
+    "logic": "OR",
+    "conditions": [
+      { "signalName": "Tag03_Vibration", "operator": "GT", "value": 8.5 }
+    ],
+    "groups": [
+      {
+        "logic": "AND",
+        "conditions": [
+          { "signalName": "Tag01_Temperature", "operator": "GT", "value": 80.0 },
+          { "signalName": "Tag02_Pressure", "operator": "GTE", "value": 50.0 }
+        ]
+      }
+    ]
+  },
+  "messageTemplate": "Asset ${asset} alert: temp=${Tag01_Temperature}, pressure=${Tag02_Pressure}, vib=${Tag03_Vibration}",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### Create a custom MVEL business rule (cross-signal formula + delta)
+POST http://localhost:8080/api/alert-rules
+Content-Type: application/json
+Accept: application/json
+
+{
+  "name": "ApparentPowerOverload",
+  "description": "Triggers when Voltage * Current exceeds 5000 while Temperature > 75",
+  "channelName": "DemoChannel",
+  "assetName": "Device1",
+  "ruleType": "MVEL",
+  "severity": "WARNING",
+  "mvelExpression": "(Tag05_Voltage * Tag06_Current) > 5000 && Tag01_Temperature > 75.0",
+  "messageTemplate": "Power overload on ${channel}.${asset}: V=${Tag05_Voltage}, I=${Tag06_Current}",
+  "cooldownSeconds": 30,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### List alert rules (optional filters: channelName, assetName, enabled, severity)
+GET http://localhost:8080/api/alert-rules?channelName=DemoChannel&assetName=Device1
+Accept: application/json
+
+### Dry-run evaluate rule #1 against sample signals
+POST http://localhost:8080/api/alert-rules/1/evaluate
+Content-Type: application/json
+Accept: application/json
+
+{
+  "signals": {
+    "Tag01_Temperature": 85.5,
+    "Tag02_Pressure": 55.0,
+    "Tag03_Vibration": 3.2
+  }
+}
+
+### Update alert rule #1
+PUT http://localhost:8080/api/alert-rules/1
+Content-Type: application/json
+Accept: application/json
+
+{
+  "name": "HighTempAndPressureOrVibration",
+  "description": "Updated thresholds",
+  "channelName": "DemoChannel",
+  "assetName": "Device1",
+  "ruleType": "STRUCTURED",
+  "severity": "CRITICAL",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [
+      { "signalName": "Tag01_Temperature", "operator": "GT", "value": 90.0 },
+      { "signalName": "Tag02_Pressure", "operator": "BETWEEN", "value": 40.0, "maxValue": 120.0 }
+    ]
+  },
+  "messageTemplate": "High temp on ${asset}: ${Tag01_Temperature}",
+  "cooldownSeconds": 120,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### Disable / Enable / Delete alert rule #1
+PATCH http://localhost:8080/api/alert-rules/1/disable
+Accept: application/json
+
+###
+PATCH http://localhost:8080/api/alert-rules/1/enable
+Accept: application/json
+
+###
+DELETE http://localhost:8080/api/alert-rules/1
+
+### ============================================================
+### Alert History (PostgreSQL + InfluxDB 3) & Lifecycle
+### ============================================================
+
+### Check alert engine and dual-storage status
+GET http://localhost:8080/api/alerts/status
+Accept: application/json
+
+### Query operational alerts from PostgreSQL (paginated)
+GET http://localhost:8080/api/alerts?channelName=DemoChannel&assetName=Device1&page=0&size=20
+Accept: application/json
+
+### Acknowledge alert #1 in PostgreSQL
+PUT http://localhost:8080/api/alerts/1/acknowledge
+Content-Type: application/json
+Accept: application/json
+
+{
+  "acknowledgedBy": "operator-1",
+  "note": "Inspecting cooling valve"
+}
+
+### Manually resolve alert #1
+PUT http://localhost:8080/api/alerts/1/resolve
+Accept: application/json
+
+### Query time-series alerts from InfluxDB 3 Core (asset_alerts table)
+GET http://localhost:8080/api/alerts/timeseries?channel=DemoChannel&device=Device1&range=-24h&limit=50
+Accept: application/json
+
+### Export alerts to CSV (source=influxdb or source=postgres)
+GET http://localhost:8080/api/alerts/export/csv?source=postgres&channel=DemoChannel&device=Device1
+Accept: text/csv
+
+### ============================================================
+### Dynamic Per-File CSV Signal Filtering via MVEL
+### ============================================================
+
+### Export InfluxDB 3 telemetry to a NEW CSV filtered dynamically by an MVEL expression
+POST http://localhost:8080/api/telemetry/export/csv/filtered
+Content-Type: application/json
+Accept: text/csv
+
+{
+  "channel": "DemoChannel",
+  "device": "Device1",
+  "range": "-1h",
+  "limit": 10000,
+  "expression": "Tag01_Temperature > 50.0 && Tag04_MotorSpeed >= 100.0"
+}
+
+### Upload an existing CSV file and apply a dynamic MVEL filter -> returns NEW filtered CSV file
+POST http://localhost:8080/api/telemetry/filter/csv
+Content-Type: multipart/form-data; boundary=----KepwareBoundary
+
+------KepwareBoundary
+Content-Disposition: form-data; name="expression"
+
+Tag01_Temperature > 50.0 && Tag02_Pressure >= 30.0
+------KepwareBoundary
+Content-Disposition: form-data; name="file"; filename="device1_signals.csv"
+Content-Type: text/csv
+
+time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure
+2026-12-01T10:00:00Z,DemoChannel,Device1,CYCLE,42.0,35.0
+2026-12-01T10:00:02Z,DemoChannel,Device1,CYCLE,85.5,40.0
+2026-12-01T10:00:04Z,DemoChannel,Device1,CYCLE,90.0,20.0
+------KepwareBoundary--
