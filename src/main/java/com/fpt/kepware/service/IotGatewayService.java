@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fpt.kepware.config.CacheConfig;
 import com.fpt.kepware.dto.IotItemRequest;
 import com.fpt.kepware.dto.MqttClientRequest;
+import com.fpt.kepware.dto.PublishFormat;
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.dto.RestServerRequest;
 
@@ -142,6 +143,10 @@ public class IotGatewayService {
         if (r.publishMode() != null) {
             // Kepware publish type: 0 = Interval, 1 = On Data Change
             body.put("iot_gateway.AGENTTYPES_PUBLISH_TYPE", r.publishMode() == PublishMode.CYCLE ? 0 : 1);
+        }
+        if (r.publishFormat() != null) {
+            // Kepware publish format: 0 = Narrow Format, 1 = Wide Format
+            body.put("iot_gateway.AGENTTYPES_PUBLISH_FORMAT", r.publishFormat() == PublishFormat.NARROW ? 0 : 1);
         }
         putIfSet(body, "iot_gateway.AGENTTYPES_RATE_MS", r.publishRateMs());
         putIfSet(body, "iot_gateway.MQTT_CLIENT_CLIENT_ID", r.clientId());

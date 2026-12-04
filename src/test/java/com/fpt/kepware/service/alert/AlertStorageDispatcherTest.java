@@ -12,14 +12,16 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fpt.kepware.config.AlertProperties;
 import com.fpt.kepware.dto.alert.AcknowledgeAlertRequest;
+import com.fpt.kepware.dto.alert.AlertRule;
 import com.fpt.kepware.dto.alert.AlertSeverity;
 import com.fpt.kepware.dto.alert.AlertStatus;
+import com.fpt.kepware.dto.alert.RuleType;
 import com.fpt.kepware.entity.AlertEventEntity;
-import com.fpt.kepware.entity.AlertRuleEntity;
 import com.fpt.kepware.exception.AlertRuleException;
 import com.fpt.kepware.repository.AlertEventRepository;
 import com.fpt.kepware.service.alert.InfluxDbAlertStorageService.AlertPointPayload;
@@ -33,7 +35,7 @@ class AlertStorageDispatcherTest {
     private AlertEventRepository repository;
     private InfluxDbAlertStorageService influxStorage;
     private ObjectMapper mapper;
-    private AlertRuleEntity sampleRule;
+    private AlertRule sampleRule;
 
     @BeforeEach
     void setUp() {
@@ -41,13 +43,24 @@ class AlertStorageDispatcherTest {
         influxStorage = mock(InfluxDbAlertStorageService.class);
         mapper = new ObjectMapper();
 
-        sampleRule = new AlertRuleEntity();
-        sampleRule.setId(42L);
-        sampleRule.setName("HighTemp");
-        sampleRule.setChannelName("DemoChannel");
-        sampleRule.setAssetName("Device1");
-        sampleRule.setSeverity(AlertSeverity.CRITICAL);
-        sampleRule.setMvelExpression("Tag01_Temperature > 80.0");
+        sampleRule = new AlertRule(
+                42L,
+                "HighTemp",
+                null,
+                "DemoChannel",
+                "Device1",
+                RuleType.MVEL,
+                AlertSeverity.CRITICAL,
+                null,
+                "Tag01_Temperature > 80.0",
+                Set.of("Tag01_Temperature"),
+                null,
+                0,
+                true,
+                true,
+                Instant.parse("2026-12-03T00:00:00Z"),
+                Instant.parse("2026-12-03T00:00:00Z"),
+                "rules.csv");
     }
 
     @Test

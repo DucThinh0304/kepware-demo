@@ -2,9 +2,12 @@ package com.fpt.kepware.service.alert;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
+import java.util.stream.Stream;
 
 import com.fpt.kepware.config.AlertProperties;
 import com.fpt.kepware.config.InfluxDbProperties;
@@ -20,7 +23,6 @@ import com.fpt.kepware.dto.alert.RuleType;
 import com.fpt.kepware.dto.alert.SignalCondition;
 import com.fpt.kepware.entity.AlertEventEntity;
 import com.fpt.kepware.repository.AlertEventRepository;
-import com.fpt.kepware.repository.AlertRuleRepository;
 import com.fpt.kepware.service.InfluxDbTelemetryService;
 import com.fpt.kepware.service.TelemetryProcessingService;
 import com.fpt.kepware.service.alert.InfluxDbAlertStorageService.AlertPointPayload;
@@ -29,17 +31,29 @@ import com.influxdb.v3.client.write.WritePrecision;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 @SpringBootTest(properties = {
         "mqtt.enabled=false",
         "influxdb.enabled=false",
         "opcua.enabled=false",
         "telemetry.expected-tags-per-device=2",
-        "telemetry.require-complete-snapshot=true"
+        "telemetry.require-complete-snapshot=true",
+        "alerts.rules.auto-reload-enabled=false"
 })
 class AlertEvaluationAndStorageTest {
+
+    @TempDir
+    static Path rulesTempDir;
+
+    @DynamicPropertySource
+    static void overrideRulesDir(DynamicPropertyRegistry registry) {
+        registry.add("alerts.rules.directory", () -> rulesTempDir.toString());
+    }
 
     @Autowired
     private AlertRuleService alertRuleService;
@@ -51,15 +65,17 @@ class AlertEvaluationAndStorageTest {
     private TelemetryProcessingService telemetryProcessingService;
 
     @Autowired
-    private AlertRuleRepository alertRuleRepository;
-
-    @Autowired
     private AlertEventRepository alertEventRepository;
 
     @BeforeEach
-    void cleanDatabaseAndState() {
+    void cleanDatabaseAndState() throws IOException {
         alertEventRepository.deleteAll();
-        alertRuleRepository.deleteAll();
+        try (Stream<Path> files = Files.list(rulesTempDir)) {
+            for (Path file : files.toList()) {
+                Files.deleteIfExists(file);
+            }
+        }
+        alertRuleService.reloadRules();
         telemetryProcessingService.clearSnapshots();
     }
 
@@ -86,6 +102,7 @@ class AlertEvaluationAndStorageTest {
                 true,
                 true
         ));
+        assertThat(Files.exists(rulesTempDir.resolve("alert-rules.csv"))).isTrue();
 
         // Tick 1 (t=1000s): Normal values -> no alert
         telemetryProcessingService.processMessage("kepware/cycle", PublishMode.CYCLE,

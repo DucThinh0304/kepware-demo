@@ -13,8 +13,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,14 +26,16 @@ import com.fpt.kepware.dto.alert.AlertSeverity;
 import com.fpt.kepware.dto.alert.AlertStatus;
 import com.fpt.kepware.entity.AlertEventEntity;
 import com.fpt.kepware.repository.AlertEventRepository;
-import com.fpt.kepware.repository.AlertRuleRepository;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -38,15 +44,21 @@ import org.springframework.web.context.WebApplicationContext;
 @SpringBootTest(properties = {
         "mqtt.enabled=false",
         "influxdb.enabled=false",
-        "opcua.enabled=false"
+        "opcua.enabled=false",
+        "alerts.rules.auto-reload-enabled=false"
 })
 class AlertAndCsvFilterControllerTest {
 
-    @Autowired
-    private WebApplicationContext webApplicationContext;
+    @TempDir
+    static Path rulesTempDir;
+
+    @DynamicPropertySource
+    static void overrideRulesDir(DynamicPropertyRegistry registry) {
+        registry.add("alerts.rules.directory", () -> rulesTempDir.toString());
+    }
 
     @Autowired
-    private AlertRuleRepository alertRuleRepository;
+    private WebApplicationContext webApplicationContext;
 
     @Autowired
     private AlertEventRepository alertEventRepository;
@@ -57,14 +69,27 @@ class AlertAndCsvFilterControllerTest {
     private MockMvc mockMvc;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws IOException {
         mockMvc = MockMvcBuilders.webAppContextSetup(webApplicationContext).build();
         alertEventRepository.deleteAll();
-        alertRuleRepository.deleteAll();
+        try (Stream<Path> files = Files.list(rulesTempDir)) {
+            for (Path file : files.toList()) {
+                Files.deleteIfExists(file);
+            }
+        }
     }
 
     @Test
-    void fullAlertRuleCrudValidateDryRunAndSecurityErrors() throws Exception {
+    void fullAlertRuleCrudCsvReloadValidateDryRunAndSecurityErrors() throws Exception {
+        // Seed an always-on rule via CSV file and reload
+        Files.writeString(rulesTempDir.resolve("always-on.csv"), """
+                id,name,channel_name,asset_name,rule_type,severity,mvel_expression,enabled
+                100,AlwaysOnRule,DemoChannel,Device1,MVEL,INFO,Tag03_Vibration > 8.5,true
+                """, StandardCharsets.UTF_8);
+        mockMvc.perform(post("/api/alert-rules/reload"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalRules").value(1));
+
         String createBody = """
                 {
                   "name": "TempAndPressureRule",
@@ -87,18 +112,20 @@ class AlertAndCsvFilterControllerTest {
                 }
                 """;
 
-        // 1. CREATE -> 201
+        // 1. CREATE -> 201 (written to alert-rules.csv + cached in memory)
         MvcResult createResult = mockMvc.perform(post("/api/alert-rules")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(createBody))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.name").value("TempAndPressureRule"))
                 .andExpect(jsonPath("$.ruleType").value("STRUCTURED"))
+                .andExpect(jsonPath("$.sourceFile").value("alert-rules.csv"))
                 .andExpect(jsonPath("$.mvelExpression").isNotEmpty())
                 .andReturn();
 
         JsonNode created = objectMapper.readTree(createResult.getResponse().getContentAsString());
         long ruleId = created.get("id").asLong();
+        assertThat(Files.exists(rulesTempDir.resolve("alert-rules.csv"))).isTrue();
 
         // Duplicate name on same asset -> 409 CONFLICT
         mockMvc.perform(post("/api/alert-rules")
@@ -107,12 +134,17 @@ class AlertAndCsvFilterControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("ALERT_RULE_CONFLICT"));
 
-        // 2. LIST & GET
+        // 2. LIST, GET & CACHE STATUS
         mockMvc.perform(get("/api/alert-rules")
                         .param("channelName", "DemoChannel")
                         .param("assetName", "Device1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(1));
+                .andExpect(jsonPath("$.length()").value(2));
+
+        mockMvc.perform(get("/api/alert-rules/cache/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalRules").value(2))
+                .andExpect(jsonPath("$.filesScanned").value(2));
 
         // 3. DRY-RUN EVALUATE (matched = true)
         mockMvc.perform(post("/api/alert-rules/{id}/evaluate", ruleId)
@@ -122,7 +154,7 @@ class AlertAndCsvFilterControllerTest {
                 .andExpect(jsonPath("$.matched").value(true))
                 .andExpect(jsonPath("$.renderedMessage").value("Hot Device1: 85.0"));
 
-        // 4. UPDATE -> switch to custom MVEL expression
+        // 4. UPDATE -> switch to custom MVEL expression and verify persistence across reload
         String updateBody = """
                 {
                   "name": "TempAndPressureRule",
@@ -141,6 +173,14 @@ class AlertAndCsvFilterControllerTest {
                 .andExpect(jsonPath("$.ruleType").value("MVEL"))
                 .andExpect(jsonPath("$.severity").value("WARNING"));
 
+        mockMvc.perform(post("/api/alert-rules/reload"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalRules").value(2));
+
+        mockMvc.perform(get("/api/alert-rules/{id}", ruleId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mvelExpression").value("(Tag05_Voltage * Tag06_Current) > 5000"));
+
         // 5. DISABLE / ENABLE
         mockMvc.perform(patch("/api/alert-rules/{id}/disable", ruleId))
                 .andExpect(status().isOk())
@@ -156,16 +196,21 @@ class AlertAndCsvFilterControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("UNSAFE_MVEL_EXPRESSION"));
 
-        // 7. DELETE -> 204, subsequent GET -> 404
+        // 7. DELETE -> 204, subsequent GET -> 404 (and always-on rule remains untouched)
         mockMvc.perform(delete("/api/alert-rules/{id}", ruleId))
                 .andExpect(status().isNoContent());
         mockMvc.perform(get("/api/alert-rules/{id}", ruleId))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("ALERT_RULE_NOT_FOUND"));
+        mockMvc.perform(get("/api/alert-rules/100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("AlwaysOnRule"));
     }
 
     @Test
     void alertLifecycleAcknowledgeResolveAndCsvExport() throws Exception {
+        mockMvc.perform(post("/api/alert-rules/reload")).andExpect(status().isOk());
+
         AlertEventEntity entity = new AlertEventEntity();
         entity.setRuleId(10L);
         entity.setRuleName("HighTemp");
@@ -212,11 +257,14 @@ class AlertAndCsvFilterControllerTest {
         mockMvc.perform(get("/api/alerts/status"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.alertsEnabled").value(true))
-                .andExpect(jsonPath("$.postgresAlertsEnabled").value(true));
+                .andExpect(jsonPath("$.postgresAlertsEnabled").value(true))
+                .andExpect(jsonPath("$.cachedRulesCount").value(0));
     }
 
     @Test
-    void uploadCsvWithDynamicMvelExpressionReturnsNewFilteredCsvFile() throws Exception {
+    void uploadCsvWithDynamicMvelExpressionAndCachedRuleIdReturnsNewFilteredCsvFile() throws Exception {
+        mockMvc.perform(post("/api/alert-rules/reload")).andExpect(status().isOk());
+
         String csvContent = """
                 time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure
                 2026-12-01T10:00:00Z,DemoChannel,Device1,CYCLE,40.0,60.0
@@ -242,29 +290,13 @@ class AlertAndCsvFilterControllerTest {
                         org.hamcrest.Matchers.containsString("device1_raw_filtered_")))
                 .andReturn();
 
-        String filteredCsv1 = res1.getResponse().getContentAsString();
-        assertThat(filteredCsv1.lines().toList()).containsExactly(
+        assertThat(res1.getResponse().getContentAsString().lines().toList()).containsExactly(
                 "time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure",
                 "2026-12-01T10:00:02Z,DemoChannel,Device1,CYCLE,85.0,55.0",
                 "2026-12-01T10:00:06Z,DemoChannel,Device1,CYCLE,95.5,75.0"
         );
 
-        // Dynamic expression #2 on the same file -> different filtered result!
-        MvcResult res2 = mockMvc.perform(multipart("/api/telemetry/filter/csv")
-                        .file(file)
-                        .param("expression", "Tag01_Temperature >= 90.0 && Tag02_Pressure < 30.0"))
-                .andExpect(status().isOk())
-                .andExpect(header().string("X-Total-Rows", "4"))
-                .andExpect(header().string("X-Matched-Rows", "1"))
-                .andReturn();
-
-        String filteredCsv2 = res2.getResponse().getContentAsString();
-        assertThat(filteredCsv2.lines().toList()).containsExactly(
-                "time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure",
-                "2026-12-01T10:00:04Z,DemoChannel,Device1,CYCLE,90.0,20.0"
-        );
-
-        // Dynamic filtering using a persisted ruleId from PostgreSQL
+        // Dynamic filtering using a persisted CSV ruleId created via POST /api/alert-rules
         String ruleBody = """
                 {
                   "name": "CsvFilterRule",

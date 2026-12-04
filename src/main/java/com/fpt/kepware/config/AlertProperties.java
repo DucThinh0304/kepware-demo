@@ -1,19 +1,55 @@
 package com.fpt.kepware.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
- * Configuration properties for multi-condition alert rule evaluation and dual alert storage.
+ * Configuration properties for multi-condition alert rule evaluation, CSV rule folder scanning,
+ * and dual alert storage.
  */
 @ConfigurationProperties(prefix = "alerts")
 public record AlertProperties(
         boolean enabled,
         boolean validateSignalsAgainstKepware,
+        Rules rules,
         Storage storage
 ) {
+    public AlertProperties(boolean enabled, boolean validateSignalsAgainstKepware, Storage storage) {
+        this(enabled, validateSignalsAgainstKepware, Rules.defaults(), storage);
+    }
+
+    @ConstructorBinding
     public AlertProperties {
+        if (rules == null) {
+            rules = Rules.defaults();
+        }
         if (storage == null) {
             storage = new Storage(true, true, "asset_alerts");
+        }
+    }
+
+    public record Rules(
+            String directory,
+            String defaultFile,
+            boolean recursive,
+            boolean autoReloadEnabled,
+            long scanIntervalMs,
+            boolean createDirectoryIfMissing
+    ) {
+        public Rules {
+            if (directory == null || directory.isBlank()) {
+                directory = "./alert-rules";
+            }
+            if (defaultFile == null || defaultFile.isBlank()) {
+                defaultFile = "alert-rules.csv";
+            }
+            if (scanIntervalMs <= 0) {
+                scanIntervalMs = 5000L;
+            }
+        }
+
+        public static Rules defaults() {
+            return new Rules("./alert-rules", "alert-rules.csv", false, true, 5000L, true);
         }
     }
 
@@ -30,6 +66,6 @@ public record AlertProperties(
     }
 
     public static AlertProperties defaults() {
-        return new AlertProperties(true, false, new Storage(true, true, "asset_alerts"));
+        return new AlertProperties(true, false, Rules.defaults(), new Storage(true, true, "asset_alerts"));
     }
 }

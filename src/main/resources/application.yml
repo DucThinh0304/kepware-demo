@@ -68,6 +68,13 @@ cache:
 alerts:
   enabled: true
   validate-signals-against-kepware: false
+  rules:
+    directory: "${ALERT_RULES_DIR:./alert-rules}"
+    default-file: "alert-rules.csv"
+    recursive: false
+    auto-reload-enabled: true
+    scan-interval-ms: 5000
+    create-directory-if-missing: true
   storage:
     postgres-alerts-enabled: true
     influxdb-alerts-enabled: true

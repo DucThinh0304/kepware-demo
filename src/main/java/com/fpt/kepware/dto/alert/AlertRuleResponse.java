@@ -19,6 +19,27 @@ public record AlertRuleResponse(
         boolean autoResolve,
         boolean enabled,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String sourceFile
 ) {
+    public static AlertRuleResponse from(AlertRule rule) {
+        return new AlertRuleResponse(
+                rule.id(),
+                rule.name(),
+                rule.description(),
+                rule.channelName(),
+                rule.assetName(),
+                rule.ruleType(),
+                rule.severity(),
+                rule.conditionGroup(),
+                rule.mvelExpression(),
+                rule.referencedSignals(),
+                rule.messageTemplate(),
+                rule.cooldownSeconds(),
+                rule.autoResolve(),
+                rule.enabled(),
+                rule.createdAt(),
+                rule.updatedAt(),
+                rule.sourceFile());
+    }
 }

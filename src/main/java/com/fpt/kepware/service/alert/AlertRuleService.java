@@ -1,17 +1,12 @@
 package com.fpt.kepware.service.alert;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fpt.kepware.config.CacheConfig;
+import com.fpt.kepware.dto.alert.AlertRule;
+import com.fpt.kepware.dto.alert.AlertRuleCacheStatusResponse;
 import com.fpt.kepware.dto.alert.AlertRuleRequest;
 import com.fpt.kepware.dto.alert.AlertRuleResponse;
 import com.fpt.kepware.dto.alert.AlertSeverity;
@@ -21,185 +16,129 @@ import com.fpt.kepware.dto.alert.RuleEvaluateResponse;
 import com.fpt.kepware.dto.alert.RuleType;
 import com.fpt.kepware.dto.alert.RuleValidateRequest;
 import com.fpt.kepware.dto.alert.RuleValidateResponse;
-import com.fpt.kepware.entity.AlertRuleEntity;
 import com.fpt.kepware.exception.AlertRuleException;
-import com.fpt.kepware.repository.AlertRuleRepository;
 import com.fpt.kepware.service.DeviceSnapshotCache;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 
-import jakarta.persistence.criteria.Predicate;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
-import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
- * CRUD, validation, compilation, and dry-run evaluation service for asset alert rules.
- * Persists rule definitions to PostgreSQL and caches enabled rules per asset in Caffeine.
+ * CRUD, validation, dry-run evaluation, and CSV cache reload service for asset alert rules.
+ * Persists rule definitions to CSV files in the configured folder and caches rules in memory
+ * via {@link CsvAlertRuleStore}.
  */
 @Service
 public class AlertRuleService {
 
     private static final Logger log = LoggerFactory.getLogger(AlertRuleService.class);
-    private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {
-    };
 
-    private final AlertRuleRepository ruleRepository;
+    private final CsvAlertRuleStore ruleStore;
     private final RuleExpressionBuilder expressionBuilder;
     private final MvelRuleEngine mvelRuleEngine;
     private final DeviceSnapshotCache snapshotCache;
-    private final ObjectMapper objectMapper;
-    private final ApplicationEventPublisher eventPublisher;
 
     public AlertRuleService(
-            AlertRuleRepository ruleRepository,
+            CsvAlertRuleStore ruleStore,
             RuleExpressionBuilder expressionBuilder,
             MvelRuleEngine mvelRuleEngine,
-            DeviceSnapshotCache snapshotCache,
-            ObjectMapper objectMapper,
-            ApplicationEventPublisher eventPublisher) {
-        this.ruleRepository = ruleRepository;
+            DeviceSnapshotCache snapshotCache) {
+        this.ruleStore = ruleStore;
         this.expressionBuilder = expressionBuilder;
         this.mvelRuleEngine = mvelRuleEngine;
         this.snapshotCache = snapshotCache;
-        this.objectMapper = objectMapper;
-        this.eventPublisher = eventPublisher;
     }
 
-    @Transactional
-    @CacheEvict(cacheNames = CacheConfig.ALERT_RULES, allEntries = true)
     public AlertRuleResponse createRule(AlertRuleRequest request) {
         String channelName = request.channelName().trim();
         String assetName = request.assetName().trim();
         String ruleName = request.name().trim();
 
-        if (ruleRepository.existsByChannelNameAndAssetNameAndNameIgnoreCase(channelName, assetName, ruleName)) {
-            throw AlertRuleException.conflict(
-                    "Alert rule '" + ruleName + "' already exists for asset " + channelName + "." + assetName);
-        }
-
         ResolvedExpression resolved = resolveAndCompile(
                 request.resolvedRuleType(), request.conditionGroup(), request.mvelExpression());
 
-        AlertRuleEntity entity = new AlertRuleEntity();
-        applyRequest(entity, request, channelName, assetName, ruleName, resolved);
-
-        AlertRuleEntity saved = ruleRepository.save(entity);
-        mvelRuleEngine.getOrCompile(saved.getId(), saved.getMvelExpression());
-        eventPublisher.publishEvent(new AlertRuleChangedEvent(saved.getId(), false));
+        AlertRule candidate = toCandidateRule(request, channelName, assetName, ruleName, resolved);
+        AlertRule saved = ruleStore.create(candidate);
 
         log.atInfo()
                 .addKeyValue("event", "alert_rule_created")
-                .addKeyValue("ruleId", saved.getId())
-                .addKeyValue("ruleName", saved.getName())
+                .addKeyValue("ruleId", saved.id())
+                .addKeyValue("ruleName", saved.name())
                 .addKeyValue("asset", channelName + "." + assetName)
-                .addKeyValue("ruleType", saved.getRuleType())
-                .log("Alert rule created");
+                .addKeyValue("ruleType", saved.ruleType())
+                .addKeyValue("sourceFile", saved.sourceFile())
+                .log("Alert rule created in CSV cache");
 
-        return toResponse(saved);
+        return AlertRuleResponse.from(saved);
     }
 
-    @Transactional
-    @CacheEvict(cacheNames = CacheConfig.ALERT_RULES, allEntries = true)
     public AlertRuleResponse updateRule(Long id, AlertRuleRequest request) {
-        AlertRuleEntity entity = findEntityOrThrow(id);
         String channelName = request.channelName().trim();
         String assetName = request.assetName().trim();
         String ruleName = request.name().trim();
 
-        if (ruleRepository.existsByChannelNameAndAssetNameAndNameIgnoreCaseAndIdNot(
-                channelName, assetName, ruleName, id)) {
-            throw AlertRuleException.conflict(
-                    "Alert rule '" + ruleName + "' already exists for asset " + channelName + "." + assetName);
-        }
-
         ResolvedExpression resolved = resolveAndCompile(
                 request.resolvedRuleType(), request.conditionGroup(), request.mvelExpression());
 
-        applyRequest(entity, request, channelName, assetName, ruleName, resolved);
-
-        AlertRuleEntity saved = ruleRepository.save(entity);
-        mvelRuleEngine.evictRule(saved.getId());
-        mvelRuleEngine.getOrCompile(saved.getId(), saved.getMvelExpression());
-        eventPublisher.publishEvent(new AlertRuleChangedEvent(saved.getId(), true));
+        AlertRule candidate = toCandidateRule(request, channelName, assetName, ruleName, resolved);
+        AlertRule saved = ruleStore.update(id, candidate);
 
         log.atInfo()
                 .addKeyValue("event", "alert_rule_updated")
-                .addKeyValue("ruleId", saved.getId())
-                .addKeyValue("ruleName", saved.getName())
+                .addKeyValue("ruleId", saved.id())
+                .addKeyValue("ruleName", saved.name())
                 .addKeyValue("asset", channelName + "." + assetName)
-                .log("Alert rule updated");
+                .addKeyValue("sourceFile", saved.sourceFile())
+                .log("Alert rule updated in CSV cache");
 
-        return toResponse(saved);
+        return AlertRuleResponse.from(saved);
     }
 
-    @Transactional
-    @CacheEvict(cacheNames = CacheConfig.ALERT_RULES, allEntries = true)
     public void deleteRule(Long id) {
-        AlertRuleEntity entity = findEntityOrThrow(id);
-        ruleRepository.delete(entity);
-        mvelRuleEngine.evictRule(id);
-        eventPublisher.publishEvent(new AlertRuleChangedEvent(id, true));
+        AlertRule existing = findRuleOrThrow(id);
+        ruleStore.delete(id);
 
         log.atInfo()
                 .addKeyValue("event", "alert_rule_deleted")
                 .addKeyValue("ruleId", id)
-                .addKeyValue("ruleName", entity.getName())
-                .log("Alert rule deleted");
+                .addKeyValue("ruleName", existing.name())
+                .addKeyValue("sourceFile", existing.sourceFile())
+                .log("Alert rule deleted from CSV cache");
     }
 
-    @Transactional
-    @CacheEvict(cacheNames = CacheConfig.ALERT_RULES, allEntries = true)
     public AlertRuleResponse setRuleEnabled(Long id, boolean enabled) {
-        AlertRuleEntity entity = findEntityOrThrow(id);
-        entity.setEnabled(enabled);
-        AlertRuleEntity saved = ruleRepository.save(entity);
-        if (!enabled) {
-            eventPublisher.publishEvent(new AlertRuleChangedEvent(id, true));
-        }
-        return toResponse(saved);
+        return AlertRuleResponse.from(ruleStore.setEnabled(id, enabled));
     }
 
-    @Transactional(readOnly = true)
     public AlertRuleResponse getRule(Long id) {
-        return toResponse(findEntityOrThrow(id));
+        return AlertRuleResponse.from(findRuleOrThrow(id));
     }
 
-    @Transactional(readOnly = true)
     public List<AlertRuleResponse> listRules(
             String channelName, String assetName, Boolean enabled, AlertSeverity severity) {
-        Specification<AlertRuleEntity> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            if (channelName != null && !channelName.isBlank()) {
-                predicates.add(cb.equal(root.get("channelName"), channelName.trim()));
-            }
-            if (assetName != null && !assetName.isBlank()) {
-                predicates.add(cb.equal(root.get("assetName"), assetName.trim()));
-            }
-            if (enabled != null) {
-                predicates.add(cb.equal(root.get("enabled"), enabled));
-            }
-            if (severity != null) {
-                predicates.add(cb.equal(root.get("severity"), severity));
-            }
-            return cb.and(predicates.toArray(Predicate[]::new));
-        };
+        String channelFilter = channelName != null && !channelName.isBlank() ? channelName.trim() : null;
+        String assetFilter = assetName != null && !assetName.isBlank() ? assetName.trim() : null;
 
-        return ruleRepository.findAll(spec, Sort.by(Sort.Direction.ASC, "id")).stream()
-                .map(this::toResponse)
+        return ruleStore.findAll().stream()
+                .filter(r -> channelFilter == null || channelFilter.equals(r.channelName()))
+                .filter(r -> assetFilter == null || assetFilter.equals(r.assetName()))
+                .filter(r -> enabled == null || r.enabled() == enabled)
+                .filter(r -> severity == null || r.severity() == severity)
+                .map(AlertRuleResponse::from)
                 .toList();
     }
 
-    @Transactional(readOnly = true)
-    @Cacheable(cacheNames = CacheConfig.ALERT_RULES, key = "#channelName + '::' + #assetName")
-    public List<AlertRuleEntity> getEnabledRulesForAsset(String channelName, String assetName) {
-        return ruleRepository.findByChannelNameAndAssetNameAndEnabledTrueOrderByIdAsc(channelName, assetName);
+    public List<AlertRule> getEnabledRulesForAsset(String channelName, String assetName) {
+        return ruleStore.findEnabledByAsset(channelName, assetName);
+    }
+
+    public AlertRuleCacheStatusResponse reloadRules() {
+        return ruleStore.reload();
+    }
+
+    public AlertRuleCacheStatusResponse getCacheStatus() {
+        return ruleStore.getStatus();
     }
 
     public RuleValidateResponse validateRule(RuleValidateRequest request) {
@@ -211,9 +150,8 @@ public class AlertRuleService {
         return new RuleValidateResponse(true, type, resolved.mvelExpression(), resolved.referencedSignals());
     }
 
-    @Transactional(readOnly = true)
     public RuleEvaluateResponse evaluateRuleDryRun(Long id, RuleEvaluateRequest request) {
-        AlertRuleEntity rule = findEntityOrThrow(id);
+        AlertRule rule = findRuleOrThrow(id);
         Map<String, Object> signals;
         Map<String, Object> prevSignals = request != null && request.prevSignals() != null
                 ? request.prevSignals()
@@ -222,7 +160,7 @@ public class AlertRuleService {
         if (request != null && request.signals() != null && !request.signals().isEmpty()) {
             signals = request.signals();
         } else {
-            DeviceKey key = new DeviceKey(rule.getChannelName(), rule.getAssetName());
+            DeviceKey key = new DeviceKey(rule.channelName(), rule.assetName());
             signals = snapshotCache.getSnapshot(key)
                     .map(DeviceSnapshotCache.Snapshot::tags)
                     .orElseThrow(() -> AlertRuleException.invalidCondition(
@@ -230,11 +168,11 @@ public class AlertRuleService {
                                     + "; provide sample 'signals' in the request body"));
         }
 
-        MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.getOrCompile(rule.getId(), rule.getMvelExpression());
+        MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.getOrCompile(rule.id(), rule.mvelExpression());
         Map<String, Object> metadata = Map.of(
-                "channel", rule.getChannelName(),
-                "asset", rule.getAssetName(),
-                "device", rule.getAssetName(),
+                "channel", rule.channelName(),
+                "asset", rule.assetName(),
+                "device", rule.assetName(),
                 "publishMode", "DRY_RUN",
                 "timestamp", System.currentTimeMillis()
         );
@@ -245,13 +183,13 @@ public class AlertRuleService {
 
         String message = matched
                 ? mvelRuleEngine.renderMessage(
-                        rule.getMessageTemplate(), rule.getName(), rule.getChannelName(), rule.getAssetName(), signals)
+                        rule.messageTemplate(), rule.name(), rule.channelName(), rule.assetName(), signals)
                 : null;
 
         return new RuleEvaluateResponse(
-                rule.getId(),
-                rule.getName(),
-                rule.getMvelExpression(),
+                rule.id(),
+                rule.name(),
+                rule.mvelExpression(),
                 matched,
                 message,
                 elapsedMicros,
@@ -260,9 +198,8 @@ public class AlertRuleService {
 
     /**
      * Resolves a dynamic filter condition from either an ad-hoc MVEL expression,
-     * a structured ConditionGroup, or a persisted alert rule ID.
+     * a structured ConditionGroup, or a cached CSV alert rule ID.
      */
-    @Transactional(readOnly = true)
     public String resolveDynamicExpression(String expression, ConditionGroup conditionGroup, Long ruleId) {
         int provided = 0;
         if (expression != null && !expression.isBlank()) {
@@ -284,8 +221,8 @@ public class AlertRuleService {
         }
 
         if (ruleId != null) {
-            AlertRuleEntity rule = findEntityOrThrow(ruleId);
-            return rule.getMvelExpression();
+            AlertRule rule = findRuleOrThrow(ruleId);
+            return rule.mvelExpression();
         }
         if (conditionGroup != null) {
             return resolveAndCompile(RuleType.STRUCTURED, conditionGroup, null).mvelExpression();
@@ -293,9 +230,35 @@ public class AlertRuleService {
         return resolveAndCompile(RuleType.MVEL, null, expression).mvelExpression();
     }
 
-    private AlertRuleEntity findEntityOrThrow(Long id) {
-        return ruleRepository.findById(id)
+    private AlertRule findRuleOrThrow(Long id) {
+        return ruleStore.findById(id)
                 .orElseThrow(() -> AlertRuleException.notFound("Alert rule not found with id=" + id));
+    }
+
+    private static AlertRule toCandidateRule(
+            AlertRuleRequest request,
+            String channelName,
+            String assetName,
+            String ruleName,
+            ResolvedExpression resolved) {
+        return new AlertRule(
+                null,
+                ruleName,
+                request.description(),
+                channelName,
+                assetName,
+                resolved.ruleType(),
+                request.resolvedSeverity(),
+                resolved.conditionGroup(),
+                resolved.mvelExpression(),
+                resolved.referencedSignals(),
+                request.messageTemplate(),
+                request.resolvedCooldownSeconds(),
+                request.resolvedAutoResolve(),
+                request.resolvedEnabled(),
+                null,
+                null,
+                null);
     }
 
     private ResolvedExpression resolveAndCompile(
@@ -312,86 +275,6 @@ public class AlertRuleService {
 
         MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.compile(rawMvelExpression);
         return new ResolvedExpression(type, null, compiled.expression(), compiled.referencedSignals());
-    }
-
-    private void applyRequest(
-            AlertRuleEntity entity,
-            AlertRuleRequest request,
-            String channelName,
-            String assetName,
-            String ruleName,
-            ResolvedExpression resolved) {
-        entity.setName(ruleName);
-        entity.setDescription(request.description());
-        entity.setChannelName(channelName);
-        entity.setAssetName(assetName);
-        entity.setRuleType(resolved.ruleType());
-        entity.setSeverity(request.resolvedSeverity());
-        entity.setConditionGroupJson(writeJsonOrNull(resolved.conditionGroup()));
-        entity.setMvelExpression(resolved.mvelExpression());
-        entity.setReferencedSignalsJson(writeJsonOrNull(new ArrayList<>(resolved.referencedSignals())));
-        entity.setMessageTemplate(request.messageTemplate());
-        entity.setCooldownSeconds(request.resolvedCooldownSeconds());
-        entity.setAutoResolve(request.resolvedAutoResolve());
-        entity.setEnabled(request.resolvedEnabled());
-    }
-
-    private AlertRuleResponse toResponse(AlertRuleEntity entity) {
-        ConditionGroup group = readConditionGroup(entity.getConditionGroupJson());
-        Set<String> signals = readReferencedSignals(entity.getReferencedSignalsJson());
-        return new AlertRuleResponse(
-                entity.getId(),
-                entity.getName(),
-                entity.getDescription(),
-                entity.getChannelName(),
-                entity.getAssetName(),
-                entity.getRuleType(),
-                entity.getSeverity(),
-                group,
-                entity.getMvelExpression(),
-                signals,
-                entity.getMessageTemplate(),
-                entity.getCooldownSeconds(),
-                entity.isAutoResolve(),
-                entity.isEnabled(),
-                entity.getCreatedAt(),
-                entity.getUpdatedAt());
-    }
-
-    private String writeJsonOrNull(Object value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize alert rule field to JSON", e);
-        }
-    }
-
-    private ConditionGroup readConditionGroup(String json) {
-        if (json == null || json.isBlank()) {
-            return null;
-        }
-        try {
-            return objectMapper.readValue(json, ConditionGroup.class);
-        } catch (JsonProcessingException e) {
-            log.warn("Failed to deserialize conditionGroupJson: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    private Set<String> readReferencedSignals(String json) {
-        if (json == null || json.isBlank()) {
-            return Set.of();
-        }
-        try {
-            List<String> list = objectMapper.readValue(json, STRING_LIST_TYPE);
-            return Collections.unmodifiableSet(new LinkedHashSet<>(list));
-        } catch (JsonProcessingException e) {
-            log.warn("Failed to deserialize referencedSignalsJson: {}", e.getMessage());
-            return Set.of();
-        }
     }
 
     private record ResolvedExpression(

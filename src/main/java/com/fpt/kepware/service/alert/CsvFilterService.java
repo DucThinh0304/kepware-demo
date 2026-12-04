@@ -76,7 +76,7 @@ public class CsvFilterService {
      */
     public FilterResult filterCsv(Reader input, Writer output, String mvelExpression) throws IOException {
         MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.compile(mvelExpression);
-        List<List<String>> allRecords = parseCsvRecords(input);
+        List<List<String>> allRecords = CsvCodec.parseCsvRecords(input);
         if (allRecords.isEmpty()) {
             throw AlertRuleException.invalidCondition("CSV file is empty (missing header row)");
         }
@@ -85,13 +85,13 @@ public class CsvFilterService {
         List<String> headers = new ArrayList<>(rawHeaders.size());
         for (int i = 0; i < rawHeaders.size(); i++) {
             String h = rawHeaders.get(i);
-            if (i == 0 && h.startsWith("\uFEFF")) {
-                h = h.substring(1); // Strip UTF-8 BOM if present
+            if (i == 0) {
+                h = CsvCodec.stripBom(h); // Strip UTF-8 BOM if present
             }
             headers.add(h.trim());
         }
 
-        writeCsvRow(headers, output);
+        CsvCodec.writeCsvRow(headers, output);
 
         long totalRows = 0;
         long matchedRows = 0;
@@ -99,7 +99,7 @@ public class CsvFilterService {
 
         for (int rowIdx = 1; rowIdx < allRecords.size(); rowIdx++) {
             List<String> cells = allRecords.get(rowIdx);
-            if (isBlankRow(cells)) {
+            if (CsvCodec.isBlankRow(cells)) {
                 continue;
             }
             totalRows++;
@@ -115,7 +115,7 @@ public class CsvFilterService {
             Map<String, Object> metadata = buildRowMetadata(currentSignals, totalRows);
             boolean matched = mvelRuleEngine.evaluate(compiled, currentSignals, prevSignals, metadata);
             if (matched) {
-                writeCsvRow(normalizedCells, output);
+                CsvCodec.writeCsvRow(normalizedCells, output);
                 matchedRows++;
             }
             prevSignals = currentSignals;
@@ -226,130 +226,5 @@ public class CsvFilterService {
             }
         }
         return trimmed;
-    }
-
-    /**
-     * RFC 4180 compliant CSV parser supporting quoted fields, embedded commas/newlines, and escaped quotes.
-     */
-    static List<List<String>> parseCsvRecords(Reader inputReader) throws IOException {
-        Reader reader = inputReader.markSupported() ? inputReader : new BufferedReader(inputReader);
-        List<List<String>> records = new ArrayList<>();
-        List<String> currentRow = new ArrayList<>();
-        StringBuilder currentCell = new StringBuilder();
-
-        boolean inQuotes = false;
-        boolean cellStarted = false;
-        int ch;
-
-        while ((ch = reader.read()) != -1) {
-            char c = (char) ch;
-            if (inQuotes) {
-                if (c == '"') {
-                    reader.mark(1);
-                    int next = reader.read();
-                    if (next == '"') {
-                        currentCell.append('"');
-                    } else {
-                        inQuotes = false;
-                        if (next != -1) {
-                            // Process next char in non-quoted state
-                            char nc = (char) next;
-                            if (nc == ',') {
-                                currentRow.add(currentCell.toString());
-                                currentCell.setLength(0);
-                                cellStarted = true;
-                            } else if (nc == '\r' || nc == '\n') {
-                                if (nc == '\r') {
-                                    reader.mark(1);
-                                    int lf = reader.read();
-                                    if (lf != '\n' && lf != -1) {
-                                        reader.reset();
-                                    }
-                                }
-                                currentRow.add(currentCell.toString());
-                                records.add(currentRow);
-                                currentRow = new ArrayList<>();
-                                currentCell.setLength(0);
-                                cellStarted = false;
-                            } else {
-                                currentCell.append(nc);
-                            }
-                        }
-                    }
-                } else {
-                    currentCell.append(c);
-                }
-            } else {
-                if (c == '"' && currentCell.isEmpty()) {
-                    inQuotes = true;
-                    cellStarted = true;
-                } else if (c == ',') {
-                    currentRow.add(currentCell.toString());
-                    currentCell.setLength(0);
-                    cellStarted = true;
-                } else if (c == '\r' || c == '\n') {
-                    if (c == '\r') {
-                        reader.mark(1);
-                        int lf = reader.read();
-                        if (lf != '\n' && lf != -1) {
-                            reader.reset();
-                        }
-                    }
-                    if (!currentRow.isEmpty() || !currentCell.isEmpty() || cellStarted) {
-                        currentRow.add(currentCell.toString());
-                        records.add(currentRow);
-                        currentRow = new ArrayList<>();
-                        currentCell.setLength(0);
-                        cellStarted = false;
-                    }
-                } else {
-                    currentCell.append(c);
-                    cellStarted = true;
-                }
-            }
-        }
-
-        if (!currentRow.isEmpty() || !currentCell.isEmpty() || cellStarted) {
-            currentRow.add(currentCell.toString());
-            records.add(currentRow);
-        }
-
-        return records;
-    }
-
-    private static boolean isBlankRow(List<String> cells) {
-        if (cells.isEmpty()) {
-            return true;
-        }
-        for (String cell : cells) {
-            if (cell != null && !cell.isBlank()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static void writeCsvRow(List<String> cells, Writer writer) throws IOException {
-        for (int i = 0; i < cells.size(); i++) {
-            if (i > 0) {
-                writer.write(',');
-            }
-            writer.write(escapeCsvCell(cells.get(i)));
-        }
-        writer.write("\r\n");
-    }
-
-    private static String escapeCsvCell(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        boolean needsQuotes = raw.indexOf(',') >= 0
-                || raw.indexOf('"') >= 0
-                || raw.indexOf('\n') >= 0
-                || raw.indexOf('\r') >= 0;
-        if (!needsQuotes) {
-            return raw;
-        }
-        return "\"" + raw.replace("\"", "\"\"") + "\"";
     }
 }

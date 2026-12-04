@@ -1,6 +1,7 @@
 package com.fpt.kepware.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -22,6 +23,7 @@ import com.fpt.kepware.dto.AssetStatusResponse;
 import com.fpt.kepware.dto.ChannelCreationResponse;
 import com.fpt.kepware.dto.OpcUaTagReadResponse;
 import com.fpt.kepware.dto.OpcUaTagWriteResponse;
+import com.fpt.kepware.dto.PublishFormat;
 import com.fpt.kepware.exception.GlobalExceptionHandler;
 import com.fpt.kepware.exception.OpcUaException;
 import com.fpt.kepware.service.ChannelService;
@@ -270,6 +272,7 @@ class KepwareAndOpcUaControllerTest {
                   "topic": "kepware/cycle",
                   "qos": 1,
                   "publishMode": "CYCLE",
+                  "publishFormat": "WIDE",
                   "publishRateMs": 2000
                 }
                 """;
@@ -278,6 +281,7 @@ class KepwareAndOpcUaControllerTest {
                         .content(mqttBody))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.name").value("MqttCycle"));
+        verify(iotGatewayService).createMqttClient(argThat(req -> req.publishFormat() == PublishFormat.WIDE));
 
         mockMvc.perform(delete("/api/iot-gateway/mqtt-clients/MqttCycle"))
                 .andExpect(status().isNoContent());
@@ -382,7 +386,7 @@ class KepwareAndOpcUaControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ttlSeconds").value(60))
                 .andExpect(jsonPath("$.caches.channels").exists())
-                .andExpect(jsonPath("$.caches.alertRules").exists());
+                .andExpect(jsonPath("$.caches.devices").exists());
 
         mockMvc.perform(delete("/api/cache/channels"))
                 .andExpect(status().isOk())

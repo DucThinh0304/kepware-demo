@@ -18,6 +18,7 @@ import com.fpt.kepware.dto.CreateChannelRequest;
 import com.fpt.kepware.dto.GroupSignalRequest;
 import com.fpt.kepware.dto.IotItemRequest;
 import com.fpt.kepware.dto.MqttClientRequest;
+import com.fpt.kepware.dto.PublishFormat;
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.dto.RestServerRequest;
 import com.fpt.kepware.dto.SignalRequest;
@@ -172,25 +173,35 @@ class KepwareConfigServicesTest {
         String restUri = "/project/_iot_gateway/rest_servers/{agent}";
         String itemUri = "/project/_iot_gateway/{agents}/{agent}/iot_items/{item}";
 
-        // 1. MQTT Client in CYCLE mode -> publish type 0
+        // 1. MQTT Client in CYCLE mode + WIDE format -> publish type 0, publish format 1
         iotGatewayService.createMqttClient(new MqttClientRequest(
                 "MqttCycle", "Cycle publisher", true, "tcp://127.0.0.1:1883", "kepware/cycle",
-                1, PublishMode.CYCLE, 2000, "cid-1", "u", "p"));
+                1, PublishMode.CYCLE, PublishFormat.WIDE, 2000, "cid-1", "u", "p"));
         ArgumentCaptor<ObjectNode> mqttCycleBody = ArgumentCaptor.forClass(ObjectNode.class);
         verify(kepware).create(eq(mqttUri), mqttCycleBody.capture());
         assertThat(mqttCycleBody.getValue().get("iot_gateway.AGENTTYPES_TYPE").asText()).isEqualTo("MQTT Client");
         assertThat(mqttCycleBody.getValue().get("iot_gateway.AGENTTYPES_PUBLISH_TYPE").asInt()).isEqualTo(0);
+        assertThat(mqttCycleBody.getValue().get("iot_gateway.AGENTTYPES_PUBLISH_FORMAT").asInt()).isEqualTo(1);
         assertThat(mqttCycleBody.getValue().get("iot_gateway.AGENTTYPES_RATE_MS").asInt()).isEqualTo(2000);
         assertThat(mqttCycleBody.getValue().get("iot_gateway.MQTT_CLIENT_TOPIC").asText()).isEqualTo("kepware/cycle");
 
-        // 2. MQTT Client update in ON_CHANGE mode -> publish type 1
+        // 2. MQTT Client update in ON_CHANGE mode + null format -> publish type 1, publish format omitted
         iotGatewayService.updateMqttClient("MqttCycle", new MqttClientRequest(
                 "MqttOnChange", null, true, "tcp://127.0.0.1:1883", "kepware/onchange",
-                1, PublishMode.ON_CHANGE, null, null, null, null));
+                1, PublishMode.ON_CHANGE, null, null, null, null, null));
         ArgumentCaptor<ObjectNode> mqttOnChangeBody = ArgumentCaptor.forClass(ObjectNode.class);
         verify(kepware).update(eq(mqttUri), mqttOnChangeBody.capture(), eq("MqttCycle"));
         assertThat(mqttOnChangeBody.getValue().get("iot_gateway.AGENTTYPES_PUBLISH_TYPE").asInt()).isEqualTo(1);
+        assertThat(mqttOnChangeBody.getValue().has("iot_gateway.AGENTTYPES_PUBLISH_FORMAT")).isFalse();
         assertThat(mqttOnChangeBody.getValue().has("iot_gateway.AGENTTYPES_RATE_MS")).isFalse();
+
+        // 2b. MQTT Client update with NARROW format -> publish format 0
+        iotGatewayService.updateMqttClient("MqttOnChange", new MqttClientRequest(
+                "MqttOnChange", null, true, "tcp://127.0.0.1:1883", "kepware/onchange",
+                1, PublishMode.CYCLE, PublishFormat.NARROW, 1000, null, null, null));
+        ArgumentCaptor<ObjectNode> mqttNarrowBody = ArgumentCaptor.forClass(ObjectNode.class);
+        verify(kepware).update(eq(mqttUri), mqttNarrowBody.capture(), eq("MqttOnChange"));
+        assertThat(mqttNarrowBody.getValue().get("iot_gateway.AGENTTYPES_PUBLISH_FORMAT").asInt()).isEqualTo(0);
 
         // 3. REST Server creation -> AGENTTYPES_TYPE = "REST Server"
         iotGatewayService.createRestServer(new RestServerRequest(

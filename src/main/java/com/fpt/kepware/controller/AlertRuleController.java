@@ -2,6 +2,7 @@ package com.fpt.kepware.controller;
 
 import java.util.List;
 
+import com.fpt.kepware.dto.alert.AlertRuleCacheStatusResponse;
 import com.fpt.kepware.dto.alert.AlertRuleRequest;
 import com.fpt.kepware.dto.alert.AlertRuleResponse;
 import com.fpt.kepware.dto.alert.AlertSeverity;
@@ -28,7 +29,8 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * REST CRUD, validation, and dry-run evaluation endpoints for multi-condition & MVEL asset alert rules.
+ * REST CRUD, validation, dry-run evaluation, and CSV cache reload endpoints for multi-condition
+ * &amp; MVEL asset alert rules persisted in CSV files and cached in memory.
  */
 @RestController
 @RequestMapping("/api/alert-rules")
@@ -83,6 +85,19 @@ public class AlertRuleController {
         return alertRuleService.setRuleEnabled(id, false);
     }
 
+    @GetMapping("/cache/status")
+    public AlertRuleCacheStatusResponse getCacheStatus() {
+        return alertRuleService.getCacheStatus();
+    }
+
+    /**
+     * Triggers an immediate rescan of the CSV alert rules directory and refreshes the in-memory cache.
+     */
+    @PostMapping("/reload")
+    public AlertRuleCacheStatusResponse reloadRules() {
+        return alertRuleService.reloadRules();
+    }
+
     /**
      * Validates a structured condition tree or raw MVEL expression and returns the transpiled MVEL
      * expression and detected signal names without persisting anything.
@@ -93,7 +108,7 @@ public class AlertRuleController {
     }
 
     /**
-     * Dry-runs a persisted rule against sample signal values (or the asset's current live snapshot
+     * Dry-runs a cached rule against sample signal values (or the asset's current live snapshot
      * in DeviceSnapshotCache if request body / signals are omitted).
      */
     @PostMapping("/{id}/evaluate")

@@ -134,6 +134,7 @@ Content-Type: application/json
   "topic": "kepware/cycle",
   "qos": 1,
   "publishMode": "CYCLE",
+  "publishFormat": "WIDE",
   "publishRateMs": 1000,
   "enabled": true
 }
@@ -320,8 +321,16 @@ X-Correlation-Id: trace-demo-001
 Accept: application/json
 
 ### ============================================================
-### Alert Rules CRUD (Multi-Condition & MVEL Business Rules)
+### Alert Rules CRUD (CSV Folder Storage + In-Memory Cache)
 ### ============================================================
+
+### Inspect CSV alert rule folder scanner & in-memory cache status
+GET http://localhost:8080/api/alert-rules/cache/status
+Accept: application/json
+
+### Trigger immediate rescan of the CSV alert rules directory (for external CSV edits)
+POST http://localhost:8080/api/alert-rules/reload
+Accept: application/json
 
 ### Validate a structured recursive multi-condition rule (preview transpiled MVEL)
 POST http://localhost:8080/api/alert-rules/validate
@@ -347,7 +356,7 @@ Accept: application/json
   }
 }
 
-### Create a STRUCTURED multi-condition alert rule
+### Create a STRUCTURED multi-condition alert rule (persisted to alert-rules/alert-rules.csv + cached in memory)
 POST http://localhost:8080/api/alert-rules
 Content-Type: application/json
 Accept: application/json
@@ -380,7 +389,7 @@ Accept: application/json
   "enabled": true
 }
 
-### Create a custom MVEL business rule (cross-signal formula + delta)
+### Create a custom MVEL business rule (cross-signal formula)
 POST http://localhost:8080/api/alert-rules
 Content-Type: application/json
 Accept: application/json

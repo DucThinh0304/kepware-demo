@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kepware InfluxDB 3 Explorer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">K3</span>
+        <div>
+          <h1>Kepware InfluxDB 3 Explorer</h1>
+          <p class="subtitle">Real-time Telemetry, Live Snapshots &amp; Alert History</p>
+        </div>
+      </div>
+      <div class="status-pills">
+        <span id="mqttPill" class="pill pill-neutral" title="MQTT subscriber status">MQTT: --</span>
+        <span id="influxPill" class="pill pill-neutral" title="InfluxDB 3 connection status">InfluxDB 3: --</span>
+        <span id="lastUpdatedPill" class="pill pill-muted">Updated: --</span>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <label class="control-inline" for="autoRefreshSelect">
+        <span>Auto-refresh</span>
+        <select id="autoRefreshSelect">
+          <option value="0" selected>Off</option>
+          <option value="2000">2s</option>
+          <option value="5000">5s</option>
+          <option value="10000">10s</option>
+          <option value="30000">30s</option>
+        </select>
+      </label>
+      <button id="refreshNowBtn" type="button" class="btn btn-secondary">Refresh</button>
+      <button id="themeToggleBtn" type="button" class="btn btn-ghost" aria-label="Toggle color theme">Dark mode</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- KPI Summary Strip -->
+    <section class="kpi-grid" aria-label="Pipeline metrics">
+      <article class="kpi-card">
+        <span class="kpi-label">InfluxDB 3 Target</span>
+        <strong id="kpiTarget" class="kpi-value mono">--</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">CYCLE Writes</span>
+        <strong id="kpiCycleWrites" class="kpi-value mono">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">ON_CHANGE Writes</span>
+        <strong id="kpiOnChangeWrites" class="kpi-value mono">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Failed Writes</span>
+        <strong id="kpiFailedWrites" class="kpi-value mono">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Messages Received</span>
+        <strong id="kpiMessagesReceived" class="kpi-value mono">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Live Devices</span>
+        <strong id="kpiLiveDevices" class="kpi-value mono">0</strong>
+      </article>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist" aria-label="Explorer sections">
+      <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="telemetry">
+        Telemetry (InfluxDB 3)
+      </button>
+      <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="snapshots">
+        Live Snapshots <span id="snapshotCountBadge" class="tab-badge">0</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="alerts">
+        InfluxDB 3 Alerts
+      </button>
+    </nav>
+
+    <!-- Tab 1: Telemetry -->
+    <section id="tab-telemetry" class="tab-panel active" role="tabpanel">
+      <form id="telemetryFilterForm" class="card filter-card">
+        <div class="filter-grid">
+          <label class="field">
+            <span>Channel</span>
+            <input id="filterChannel" type="text" list="channelOptions" placeholder="All channels" autocomplete="off" />
+            <datalist id="channelOptions"></datalist>
+          </label>
+          <label class="field">
+            <span>Device</span>
+            <input id="filterDevice" type="text" list="deviceOptions" placeholder="All devices" autocomplete="off" />
+            <datalist id="deviceOptions"></datalist>
+          </label>
+          <label class="field">
+            <span>Publish Mode</span>
+            <select id="filterMode">
+              <option value="">All</option>
+              <option value="CYCLE">CYCLE</option>
+              <option value="ON_CHANGE">ON_CHANGE</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Time Range</span>
+            <select id="filterRange">
+              <option value="-5m">Last 5m</option>
+              <option value="-15m" selected>Last 15m</option>
+              <option value="-1h">Last 1h</option>
+              <option value="-6h">Last 6h</option>
+              <option value="-24h">Last 24h</option>
+              <option value="-7d">Last 7d</option>
+              <option value="custom">Custom UTC window</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Limit</span>
+            <select id="filterLimit">
+              <option value="20">20 rows</option>
+              <option value="50" selected>50 rows</option>
+              <option value="100">100 rows</option>
+              <option value="250">250 rows</option>
+              <option value="500">500 rows</option>
+            </select>
+          </label>
+          <label class="field field-wide">
+            <span>CSV MVEL Filter (optional, applied on Export CSV)</span>
+            <input id="filterMvel" type="text" placeholder="e.g. RAMP > 50 &amp;&amp; SINE < 0" autocomplete="off" />
+          </label>
+        </div>
+
+        <div id="customWindowFields" class="custom-window hidden">
+          <label class="field">
+            <span>Start (UTC ISO-8601)</span>
+            <input id="filterStart" type="text" placeholder="2026-12-04T00:00:00Z" />
+          </label>
+          <label class="field">
+            <span>Stop (UTC ISO-8601, optional)</span>
+            <input id="filterStop" type="text" placeholder="2026-12-04T04:00:00Z" />
+          </label>
+        </div>
+
+        <div class="filter-actions">
+          <button id="queryBtn" type="submit" class="btn btn-primary">Query</button>
+          <button id="exportCsvBtn" type="button" class="btn btn-secondary">Export CSV</button>
+          <button id="resetFiltersBtn" type="button" class="btn btn-ghost">Reset</button>
+        </div>
+      </form>
+
+      <div id="telemetryError" class="error-banner hidden" role="alert"></div>
+
+      <!-- Multi-Series Chart Card -->
+      <section class="card chart-card">
+        <div class="card-header">
+          <div>
+            <h2>Tag Trends</h2>
+            <p id="chartSubtitle" class="card-sub">Select numeric tags to plot chronologically</p>
+          </div>
+          <div class="chart-actions">
+            <button id="selectAllTagsBtn" type="button" class="btn btn-xs btn-ghost">Select All</button>
+            <button id="clearTagsBtn" type="button" class="btn btn-xs btn-ghost">Clear</button>
+          </div>
+        </div>
+        <div id="tagSelector" class="tag-chips" aria-label="Chart tag selector"></div>
+        <div class="chart-wrap">
+          <canvas id="telemetryChart"></canvas>
+          <div id="chartEmpty" class="empty-state hidden">No numeric telemetry points to plot for the selected filters.</div>
+          <div id="chartTooltip" class="chart-tooltip hidden"></div>
+        </div>
+      </section>
+
+      <!-- Telemetry Data Table Card -->
+      <section class="card table-card">
+        <div class="card-header">
+          <div class="table-title-row">
+            <h2>Telemetry Rows</h2>
+            <span id="telemetryRowBadge" class="pill pill-neutral">0 rows</span>
+          </div>
+          <div class="table-tools">
+            <input id="telemetryQuickSearch" type="search" class="quick-search" placeholder="Filter table rows..." aria-label="Filter table rows" />
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table id="telemetryTable">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+          <div id="telemetryEmpty" class="empty-state hidden">No telemetry rows found for the selected query.</div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Tab 2: Live Snapshots -->
+    <section id="tab-snapshots" class="tab-panel" role="tabpanel" hidden>
+      <div class="section-bar">
+        <div>
+          <h2>Device Last-Known Snapshots</h2>
+          <p class="card-sub">In-memory merged tag state used before writing wide rows to InfluxDB 3</p>
+        </div>
+        <button id="refreshSnapshotsBtn" type="button" class="btn btn-secondary">Reload Snapshots</button>
+      </div>
+      <div id="snapshotsError" class="error-banner hidden" role="alert"></div>
+      <div id="snapshotsGrid" class="snapshots-grid"></div>
+      <div id="snapshotsEmpty" class="card empty-state hidden">No live device snapshots cached yet.</div>
+    </section>
+
+    <!-- Tab 3: InfluxDB 3 Alerts -->
+    <section id="tab-alerts" class="tab-panel" role="tabpanel" hidden>
+      <section class="kpi-grid kpi-grid-compact" aria-label="Alert engine metrics">
+        <article class="kpi-card">
+          <span class="kpi-label">Alerts Triggered</span>
+          <strong id="alertKpiTriggered" class="kpi-value mono">0</strong>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">InfluxDB Alert Writes</span>
+          <strong id="alertKpiInfluxWrites" class="kpi-value mono">0</strong>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Active Firing</span>
+          <strong id="alertKpiActive" class="kpi-value mono">0</strong>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">InfluxDB Table</span>
+          <strong id="alertKpiTable" class="kpi-value mono">--</strong>
+        </article>
+      </section>
+
+      <form id="alertsFilterForm" class="card filter-card">
+        <div class="filter-grid">
+          <label class="field">
+            <span>Channel</span>
+            <input id="alertChannel" type="text" list="channelOptions" placeholder="All channels" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Device</span>
+            <input id="alertDevice" type="text" list="deviceOptions" placeholder="All devices" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Severity</span>
+            <select id="alertSeverity">
+              <option value="">All</option>
+              <option value="INFO">INFO</option>
+              <option value="WARNING">WARNING</option>
+              <option value="CRITICAL">CRITICAL</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Status</span>
+            <select id="alertStatus">
+              <option value="">All</option>
+              <option value="OPEN">OPEN</option>
+              <option value="ACKNOWLEDGED">ACKNOWLEDGED</option>
+              <option value="RESOLVED">RESOLVED</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Range</span>
+            <select id="alertRange">
+              <option value="-1h">Last 1h</option>
+              <option value="-24h" selected>Last 24h</option>
+              <option value="-7d">Last 7d</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Limit</span>
+            <select id="alertLimit">
+              <option value="50" selected>50 rows</option>
+              <option value="100">100 rows</option>
+              <option value="250">250 rows</option>
+              <option value="500">500 rows</option>
+            </select>
+          </label>
+        </div>
+        <div class="filter-actions">
+          <button id="queryAlertsBtn" type="submit" class="btn btn-primary">Query Alerts</button>
+          <button id="exportAlertsCsvBtn" type="button" class="btn btn-secondary">Export Alerts CSV</button>
+        </div>
+      </form>
+
+      <div id="alertsError" class="error-banner hidden" role="alert"></div>
+
+      <section class="card table-card">
+        <div class="card-header">
+          <div class="table-title-row">
+            <h2>Alert Time-Series Events</h2>
+            <span id="alertsRowBadge" class="pill pill-neutral">0 rows</span>
+          </div>
+          <input id="alertsQuickSearch" type="search" class="quick-search" placeholder="Filter alerts..." aria-label="Filter alerts" />
+        </div>
+        <div class="table-scroll">
+          <table id="alertsTable">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+          <div id="alertsEmpty" class="empty-state hidden">No time-series alert events found.</div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

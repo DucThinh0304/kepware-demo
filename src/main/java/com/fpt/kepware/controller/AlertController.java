@@ -13,10 +13,12 @@ import java.util.Map;
 
 import com.fpt.kepware.dto.alert.AcknowledgeAlertRequest;
 import com.fpt.kepware.dto.alert.AlertEventResponse;
+import com.fpt.kepware.dto.alert.AlertRuleCacheStatusResponse;
 import com.fpt.kepware.dto.alert.AlertSeverity;
 import com.fpt.kepware.dto.alert.AlertStatus;
 import com.fpt.kepware.service.CsvExportService;
 import com.fpt.kepware.service.alert.AlertEvaluationService;
+import com.fpt.kepware.service.alert.AlertRuleService;
 import com.fpt.kepware.service.alert.AlertStorageDispatcher;
 
 import jakarta.validation.Valid;
@@ -48,14 +50,17 @@ public class AlertController {
 
     private final AlertStorageDispatcher storageDispatcher;
     private final AlertEvaluationService evaluationService;
+    private final AlertRuleService alertRuleService;
     private final CsvExportService csvExportService;
 
     public AlertController(
             AlertStorageDispatcher storageDispatcher,
             AlertEvaluationService evaluationService,
+            AlertRuleService alertRuleService,
             CsvExportService csvExportService) {
         this.storageDispatcher = storageDispatcher;
         this.evaluationService = evaluationService;
+        this.alertRuleService = alertRuleService;
         this.csvExportService = csvExportService;
     }
 
@@ -163,8 +168,12 @@ public class AlertController {
 
     @GetMapping("/status")
     public Map<String, Object> getAlertEngineStatus() {
+        AlertRuleCacheStatusResponse ruleCache = alertRuleService.getCacheStatus();
         Map<String, Object> status = new LinkedHashMap<>();
         status.put("alertsEnabled", evaluationService.isEnabled());
+        status.put("rulesDirectory", ruleCache.directory());
+        status.put("cachedRulesCount", ruleCache.totalRules());
+        status.put("enabledCachedRulesCount", ruleCache.enabledRules());
         status.put("postgresAlertsEnabled", storageDispatcher.isPostgresAlertsEnabled());
         status.put("influxDbAlertsActive", storageDispatcher.isInfluxAlertsActive());
         status.put("influxDbAlertsTable", storageDispatcher.getInfluxAlertsTable());

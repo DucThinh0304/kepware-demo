@@ -25,10 +25,9 @@ public class CacheConfig {
     public static final String SIGNALS = "signals";
     public static final String IOT_AGENTS = "iotAgents";
     public static final String IOT_ITEMS = "iotItems";
-    public static final String ALERT_RULES = "alertRules";
 
     public static final List<String> ALL_CACHES = List.of(
-            CHANNELS, DEVICES, TAG_GROUPS, SIGNALS, IOT_AGENTS, IOT_ITEMS, ALERT_RULES);
+            CHANNELS, DEVICES, TAG_GROUPS, SIGNALS, IOT_AGENTS, IOT_ITEMS);
 
     @Bean
     public CacheManager cacheManager(CacheProperties props) {

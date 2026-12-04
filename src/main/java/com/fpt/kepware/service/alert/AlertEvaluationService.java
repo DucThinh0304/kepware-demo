@@ -9,9 +9,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import com.fpt.kepware.config.AlertProperties;
 import com.fpt.kepware.dto.PublishMode;
+import com.fpt.kepware.dto.alert.AlertRule;
 import com.fpt.kepware.dto.alert.AlertStatus;
 import com.fpt.kepware.entity.AlertEventEntity;
-import com.fpt.kepware.entity.AlertRuleEntity;
 import com.fpt.kepware.repository.AlertEventRepository;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 
@@ -150,7 +150,7 @@ public class AlertEvaluationService {
             return;
         }
 
-        List<AlertRuleEntity> rules = alertRuleService.getEnabledRulesForAsset(
+        List<AlertRule> rules = alertRuleService.getEnabledRulesForAsset(
                 deviceKey.channel(), deviceKey.device());
         if (rules.isEmpty()) {
             return;
@@ -166,13 +166,13 @@ public class AlertEvaluationService {
                 "timestamp", timestampMs
         );
 
-        for (AlertRuleEntity rule : rules) {
+        for (AlertRule rule : rules) {
             evaluateSingleRule(rule, deviceKey, publishModeName, currentSnapshot, previousSnapshot, metadata, eventTime);
         }
     }
 
     private void evaluateSingleRule(
-            AlertRuleEntity rule,
+            AlertRule rule,
             DeviceKey deviceKey,
             String publishModeName,
             Map<String, Object> currentSnapshot,
@@ -181,17 +181,17 @@ public class AlertEvaluationService {
             Instant eventTime) {
         try {
             rulesEvaluated.incrementAndGet();
-            MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.getOrCompile(rule.getId(), rule.getMvelExpression());
+            MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.getOrCompile(rule.id(), rule.mvelExpression());
             boolean matched = mvelRuleEngine.evaluate(compiled, currentSnapshot, previousSnapshot, metadata);
 
-            RuleAssetKey stateKey = new RuleAssetKey(rule.getId(), deviceKey.channel(), deviceKey.device());
+            RuleAssetKey stateKey = new RuleAssetKey(rule.id(), deviceKey.channel(), deviceKey.device());
             ActiveAlertState state = stateTracker.computeIfAbsent(stateKey, k -> new ActiveAlertState());
 
             if (matched) {
-                if (state.shouldTrigger(eventTime, rule.getCooldownSeconds())) {
+                if (state.shouldTrigger(eventTime, rule.cooldownSeconds())) {
                     String renderedMessage = mvelRuleEngine.renderMessage(
-                            rule.getMessageTemplate(),
-                            rule.getName(),
+                            rule.messageTemplate(),
+                            rule.name(),
                             deviceKey.channel(),
                             deviceKey.device(),
                             currentSnapshot);
@@ -200,20 +200,20 @@ public class AlertEvaluationService {
                     alertsTriggered.incrementAndGet();
                     log.atWarn()
                             .addKeyValue("event", "alert_triggered")
-                            .addKeyValue("ruleId", rule.getId())
-                            .addKeyValue("ruleName", rule.getName())
-                            .addKeyValue("severity", rule.getSeverity())
+                            .addKeyValue("ruleId", rule.id())
+                            .addKeyValue("ruleName", rule.name())
+                            .addKeyValue("severity", rule.severity())
                             .addKeyValue("asset", deviceKey.fullName())
                             .log("Alert triggered: {}", renderedMessage);
                 }
-            } else if (rule.isAutoResolve()) {
+            } else if (rule.autoResolve()) {
                 if (state.markResolvedIfFiring()) {
                     storageDispatcher.recordResolvedAlert(rule, publishModeName, currentSnapshot, eventTime);
                     alertsResolved.incrementAndGet();
                     log.atInfo()
                             .addKeyValue("event", "alert_resolved")
-                            .addKeyValue("ruleId", rule.getId())
-                            .addKeyValue("ruleName", rule.getName())
+                            .addKeyValue("ruleId", rule.id())
+                            .addKeyValue("ruleName", rule.name())
                             .addKeyValue("asset", deviceKey.fullName())
                             .log("Alert auto-resolved");
                 }
@@ -225,8 +225,8 @@ public class AlertEvaluationService {
             evaluationErrors.incrementAndGet();
             log.atError()
                     .addKeyValue("event", "alert_evaluation_error")
-                    .addKeyValue("ruleId", rule.getId())
-                    .addKeyValue("ruleName", rule.getName())
+                    .addKeyValue("ruleId", rule.id())
+                    .addKeyValue("ruleName", rule.name())
                     .addKeyValue("asset", deviceKey.fullName())
                     .addKeyValue("error", e.getMessage())
                     .log("Failed to evaluate alert rule");

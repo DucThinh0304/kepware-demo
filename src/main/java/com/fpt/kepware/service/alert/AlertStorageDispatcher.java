@@ -14,10 +14,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fpt.kepware.config.AlertProperties;
 import com.fpt.kepware.dto.alert.AcknowledgeAlertRequest;
 import com.fpt.kepware.dto.alert.AlertEventResponse;
+import com.fpt.kepware.dto.alert.AlertRule;
 import com.fpt.kepware.dto.alert.AlertSeverity;
 import com.fpt.kepware.dto.alert.AlertStatus;
 import com.fpt.kepware.entity.AlertEventEntity;
-import com.fpt.kepware.entity.AlertRuleEntity;
 import com.fpt.kepware.exception.AlertRuleException;
 import com.fpt.kepware.repository.AlertEventRepository;
 import com.fpt.kepware.service.alert.InfluxDbAlertStorageService.AlertPointPayload;
@@ -68,7 +68,7 @@ public class AlertStorageDispatcher {
      * Persists a newly triggered alert to PostgreSQL and/or InfluxDB 3 according to configuration.
      */
     public Long recordTriggeredAlert(
-            AlertRuleEntity rule,
+            AlertRule rule,
             String publishMode,
             String renderedMessage,
             Map<String, Object> signalSnapshot,
@@ -79,15 +79,15 @@ public class AlertStorageDispatcher {
         if (alertProperties.storage().postgresAlertsEnabled()) {
             try {
                 AlertEventEntity entity = new AlertEventEntity();
-                entity.setRuleId(rule.getId());
-                entity.setRuleName(rule.getName());
-                entity.setChannelName(rule.getChannelName());
-                entity.setAssetName(rule.getAssetName());
+                entity.setRuleId(rule.id());
+                entity.setRuleName(rule.name());
+                entity.setChannelName(rule.channelName());
+                entity.setAssetName(rule.assetName());
                 entity.setPublishMode(publishMode);
-                entity.setSeverity(rule.getSeverity());
+                entity.setSeverity(rule.severity());
                 entity.setStatus(AlertStatus.OPEN);
                 entity.setMessage(renderedMessage);
-                entity.setMvelExpression(rule.getMvelExpression());
+                entity.setMvelExpression(rule.mvelExpression());
                 entity.setSignalSnapshotJson(snapshotJson);
                 entity.setTriggeredAt(triggeredAt);
 
@@ -98,7 +98,7 @@ public class AlertStorageDispatcher {
                 postgresFailures.incrementAndGet();
                 log.atError()
                         .addKeyValue("event", "postgres_alert_write_failed")
-                        .addKeyValue("ruleId", rule.getId())
+                        .addKeyValue("ruleId", rule.id())
                         .addKeyValue("error", e.getMessage())
                         .log("Failed to persist triggered alert to PostgreSQL");
             }
@@ -106,15 +106,15 @@ public class AlertStorageDispatcher {
 
         if (alertProperties.storage().influxdbAlertsEnabled()) {
             influxAlertStorage.writeAlert(new AlertPointPayload(
-                    rule.getId(),
-                    rule.getName(),
-                    rule.getChannelName(),
-                    rule.getAssetName(),
+                    rule.id(),
+                    rule.name(),
+                    rule.channelName(),
+                    rule.assetName(),
                     publishMode,
-                    rule.getSeverity(),
+                    rule.severity(),
                     AlertStatus.OPEN,
                     renderedMessage,
-                    rule.getMvelExpression(),
+                    rule.mvelExpression(),
                     snapshotJson,
                     triggeredAt));
         }
@@ -126,19 +126,19 @@ public class AlertStorageDispatcher {
      * Auto-resolves active alert(s) for a rule when its MVEL condition returns to false.
      */
     public void recordResolvedAlert(
-            AlertRuleEntity rule,
+            AlertRule rule,
             String publishMode,
             Map<String, Object> signalSnapshot,
             Instant resolvedAt) {
         String snapshotJson = serializeSnapshot(signalSnapshot);
-        String resolvedMessage = "Alert rule '" + rule.getName() + "' auto-resolved on "
-                + rule.getChannelName() + "." + rule.getAssetName();
+        String resolvedMessage = "Alert rule '" + rule.name() + "' auto-resolved on "
+                + rule.channelName() + "." + rule.assetName();
 
         if (alertProperties.storage().postgresAlertsEnabled()) {
             try {
                 List<AlertEventEntity> activeAlerts = alertEventRepository
                         .findByRuleIdAndChannelNameAndAssetNameAndStatusInOrderByTriggeredAtDesc(
-                                rule.getId(), rule.getChannelName(), rule.getAssetName(), ACTIVE_STATUSES);
+                                rule.id(), rule.channelName(), rule.assetName(), ACTIVE_STATUSES);
                 if (!activeAlerts.isEmpty()) {
                     for (AlertEventEntity alert : activeAlerts) {
                         alert.setStatus(AlertStatus.RESOLVED);
@@ -151,7 +151,7 @@ public class AlertStorageDispatcher {
                 postgresFailures.incrementAndGet();
                 log.atError()
                         .addKeyValue("event", "postgres_alert_resolve_failed")
-                        .addKeyValue("ruleId", rule.getId())
+                        .addKeyValue("ruleId", rule.id())
                         .addKeyValue("error", e.getMessage())
                         .log("Failed to auto-resolve alert in PostgreSQL");
             }
@@ -159,15 +159,15 @@ public class AlertStorageDispatcher {
 
         if (alertProperties.storage().influxdbAlertsEnabled()) {
             influxAlertStorage.writeAlert(new AlertPointPayload(
-                    rule.getId(),
-                    rule.getName(),
-                    rule.getChannelName(),
-                    rule.getAssetName(),
+                    rule.id(),
+                    rule.name(),
+                    rule.channelName(),
+                    rule.assetName(),
                     publishMode,
-                    rule.getSeverity(),
+                    rule.severity(),
                     AlertStatus.RESOLVED,
                     resolvedMessage,
-                    rule.getMvelExpression(),
+                    rule.mvelExpression(),
                     snapshotJson,
                     resolvedAt));
         }
