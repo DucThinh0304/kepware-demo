@@ -87,7 +87,7 @@ class CsvExportServiceTest {
         row.put("Tag01_Temperature", 42.0);
 
         InfluxDbProperties props = new InfluxDbProperties(
-                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry");
+                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry", null, null);
         InfluxDbTelemetryService stubInflux = new InfluxDbTelemetryService(props) {
             @Override
             public List<Map<String, Object>> queryForExport(
@@ -140,7 +140,7 @@ class CsvExportServiceTest {
         rowHigh.put("Tag01_Temperature", 91.5);
 
         InfluxDbProperties props = new InfluxDbProperties(
-                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry");
+                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry", null, null);
         InfluxDbTelemetryService stubInflux = new InfluxDbTelemetryService(props) {
             @Override
             public List<Map<String, Object>> queryForExport(

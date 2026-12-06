@@ -3,6 +3,7 @@ package com.fpt.kepware.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -59,9 +60,9 @@ class MqttSubscriberServiceTest {
         listeners[1].messageArrived("kepware/onchange", message("{\"v\":2}"));
         listeners[2].messageArrived("plant1/lineA/events", message("{\"v\":3}"));
 
-        verify(mockProcessor).processMessage("kepware/cycle", PublishMode.CYCLE, "{\"v\":1}");
-        verify(mockProcessor).processMessage("kepware/onchange", PublishMode.ON_CHANGE, "{\"v\":2}");
-        verify(mockProcessor).processMessage("plant1/lineA/events", PublishMode.ON_CHANGE, "{\"v\":3}");
+        verify(mockProcessor).processMessage(eq("kepware/cycle"), eq(PublishMode.CYCLE), eq("{\"v\":1}"), any(Runnable.class));
+        verify(mockProcessor).processMessage(eq("kepware/onchange"), eq(PublishMode.ON_CHANGE), eq("{\"v\":2}"), any(Runnable.class));
+        verify(mockProcessor).processMessage(eq("plant1/lineA/events"), eq(PublishMode.ON_CHANGE), eq("{\"v\":3}"), any(Runnable.class));
     }
 
     @Test
@@ -92,7 +93,7 @@ class MqttSubscriberServiceTest {
         registered.messageArrived("kepware/alarms/motor1", message("boom"));
 
         assertThat(receivedAlarms).containsExactly("kepware/alarms/motor1:overheat");
-        verify(mockProcessor, never()).processMessage(any(), any(), any());
+        verify(mockProcessor, never()).processMessage(any(), any(), any(), any());
 
         assertThat(subscriber.unsubscribe("kepware/alarms/#")).isTrue();
         verify(mockClient).unsubscribe("kepware/alarms/#");
@@ -117,6 +118,40 @@ class MqttSubscriberServiceTest {
         assertThatThrownBy(() -> new TopicSubscription("kepware/test", PublishMode.CYCLE, 3))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("QoS");
+    }
+
+    @Test
+    void telemetryMessageIsAckedOnlyWhenWriterRunsAckWhileCustomListenerAcksAfterReturn() throws Exception {
+        IMqttClient mockClient = mock(IMqttClient.class);
+        when(mockClient.isConnected()).thenReturn(true);
+        TelemetryProcessingService mockProcessor = mock(TelemetryProcessingService.class);
+        MqttProperties props = new MqttProperties(
+                false, "tcp://127.0.0.1:1883", "test-client", "", "", 1,
+                List.of(TopicSubscription.of("kepware/cycle", PublishMode.CYCLE)), 5000);
+        MqttSubscriberService subscriber = new MqttSubscriberService(props, mockProcessor, mockClient);
+        subscriber.connectComplete(false, "tcp://127.0.0.1:1883");
+
+        ArgumentCaptor<IMqttMessageListener[]> listeners = ArgumentCaptor.forClass(IMqttMessageListener[].class);
+        verify(mockClient).subscribe(any(String[].class), any(int[].class), listeners.capture());
+        MqttMessage telemetry = message("{}");
+        telemetry.setId(7);
+        listeners.getValue()[0].messageArrived("kepware/cycle", telemetry);
+
+        // Processing returned, but data is not stored yet -> no PUBACK.
+        ArgumentCaptor<Runnable> ack = ArgumentCaptor.forClass(Runnable.class);
+        verify(mockProcessor).processMessage(eq("kepware/cycle"), eq(PublishMode.CYCLE), eq("{}"), ack.capture());
+        verify(mockClient, never()).messageArrivedComplete(anyInt(), anyInt());
+
+        ack.getValue().run(); // writer stored the rows
+        verify(mockClient).messageArrivedComplete(7, 1);
+
+        subscriber.subscribe("plant/alarms", 1, (topic, msg) -> { });
+        ArgumentCaptor<IMqttMessageListener> custom = ArgumentCaptor.forClass(IMqttMessageListener.class);
+        verify(mockClient).subscribe(eq("plant/alarms"), eq(1), custom.capture());
+        MqttMessage alarm = message("x");
+        alarm.setId(8);
+        custom.getValue().messageArrived("plant/alarms", alarm);
+        verify(mockClient).messageArrivedComplete(8, 1);
     }
 
     private static MqttMessage message(String text) {

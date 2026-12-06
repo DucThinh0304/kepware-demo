@@ -104,6 +104,8 @@ public class TelemetryController {
         status.put("cycleWrites", influxDb.getCycleWrites());
         status.put("onChangeWrites", influxDb.getOnChangeWrites());
         status.put("failedWrites", influxDb.getFailedWrites());
+        status.put("deadLetteredWrites", influxDb.getDeadLetteredWrites());
+        status.put("queuedMessages", influxDb.getQueuedMessages());
         status.put("snapshots", processor.getSnapshots());
         return status;
     }

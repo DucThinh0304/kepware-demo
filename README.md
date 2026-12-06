@@ -108,5 +108,6 @@ Environmental_Sensor,SN-ENV-001,Cleanroom Sensor North,"temperature;humidity;co2
 ## Documentation & Utilities
 
 - [sample-devices.csv](sample-devices.csv) — Ready-to-upload sample CSV for zero-config device onboarding
+- [docs/data-durability.md](docs/data-durability.md) — no-data-loss setup: Kepware QoS, Mosquitto config, failure matrix, acceptance test
 - [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md) — Mermaid sequence diagrams (+ [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg))
 - [test.http](test.http) — Ready-to-run HTTP requests for every endpoint

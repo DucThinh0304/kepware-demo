@@ -14,6 +14,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 /**
  * Operational alert event persisted in PostgreSQL to track alert lifecycle
@@ -26,7 +27,11 @@ import jakarta.persistence.Table;
                 @Index(name = "idx_alert_events_asset_time", columnList = "channel_name, asset_name, triggered_at"),
                 @Index(name = "idx_alert_events_rule_status", columnList = "rule_id, status"),
                 @Index(name = "idx_alert_events_status_time", columnList = "status, triggered_at")
-        }
+        },
+        // triggered_at is the Kepware event time, so a replayed MQTT message maps to the same key.
+        uniqueConstraints = @UniqueConstraint(
+                name = "uq_alert_events_rule_asset_time",
+                columnNames = {"rule_id", "channel_name", "asset_name", "triggered_at"})
 )
 public class AlertEventEntity {
 

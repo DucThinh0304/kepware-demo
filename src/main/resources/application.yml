@@ -47,6 +47,13 @@ influxdb:
   token: "${INFLUXDB3_TOKEN:replace-with-influxdb3-token}"
   database: "kepware_telemetry"
   table: "device_telemetry"
+  batch:
+    enabled: true
+    max-size: 1000          # rows per InfluxDB request
+    max-messages: 20        # MQTT messages per batch; keep <= broker in-flight limit (Mosquitto max_inflight_messages)
+    flush-interval-ms: 1000 # longest a row waits before being sent
+    queue-capacity: 1000    # MQTT messages buffered; when full, intake waits (never drops)
+  dead-letter-file: "${INFLUXDB3_DEAD_LETTER_FILE:./dead-letter/telemetry.lp}"
 
 telemetry:
   expected-tags-per-device: 10

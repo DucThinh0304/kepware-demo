@@ -1,6 +1,12 @@
 package com.fpt.kepware.service;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -8,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -18,6 +25,7 @@ import com.fpt.kepware.config.InfluxDbProperties;
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 import com.fpt.kepware.service.onboarding.DeviceRegistryCache.RegisteredDeviceMeta;
+import com.influxdb.v3.client.InfluxDBApiHttpException;
 import com.influxdb.v3.client.InfluxDBClient;
 import com.influxdb.v3.client.Point;
 
@@ -27,6 +35,7 @@ import org.jspecify.annotations.Nullable;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -44,58 +53,151 @@ public class InfluxDbTelemetryService {
     private static final int MAX_RECENT_LIMIT = 500;
     private static final int MAX_EXPORT_LIMIT = 100_000;
 
+    /** 4xx codes that mean "fix config / slow down", not "bad data": retry them instead of dead-lettering. */
+    private static final Set<Integer> RETRYABLE_4XX = Set.of(401, 403, 404, 408, 429);
+
     private final InfluxDbProperties props;
-    private final InfluxDBClient client;
+    private final @Nullable InfluxDBClient client;
+    private final @Nullable BatchWriter<PendingMessage> batchWriter;
+    private final Path deadLetterFile;
 
     private final AtomicLong cycleWrites = new AtomicLong();
     private final AtomicLong onChangeWrites = new AtomicLong();
     private final AtomicLong failedWrites = new AtomicLong();
+    private final AtomicLong deadLetteredWrites = new AtomicLong();
 
+    @Autowired
     public InfluxDbTelemetryService(InfluxDbProperties props) {
+        this(props, props.enabled() ? createClient(props) : null);
+    }
+
+    InfluxDbTelemetryService(InfluxDbProperties props, @Nullable InfluxDBClient client) {
         this.props = props;
-        if (!props.enabled()) {
+        this.client = client;
+        this.deadLetterFile = Path.of(props.deadLetterFile() != null && !props.deadLetterFile().isBlank()
+                ? props.deadLetterFile()
+                : InfluxDbProperties.DEFAULT_DEAD_LETTER_FILE);
+        if (client == null) {
             log.info("InfluxDB 3 telemetry writer is disabled (influxdb.enabled=false)");
-            this.client = null;
+            this.batchWriter = null;
             return;
         }
+        InfluxDbProperties.Batch batch = props.batch();
+        if (batch != null && batch.enabled()) {
+            this.batchWriter = new BatchWriter<>("influx-batch-writer", batch.maxSize(), batch.maxMessages(),
+                    batch.flushIntervalMs(), batch.queueCapacity(), m -> m.rows().size(), this::writeBatch);
+            log.info("InfluxDB 3 batching on: max-size={}, max-messages={}, flush-interval-ms={}, queue-capacity={}",
+                    batch.maxSize(), batch.maxMessages(), batch.flushIntervalMs(), batch.queueCapacity());
+        } else {
+            // One MQTT message per request, still off the MQTT thread and still retried / acked after write.
+            this.batchWriter = new BatchWriter<>("influx-writer", Integer.MAX_VALUE, 1, 1, 1000,
+                    m -> m.rows().size(), this::writeBatch);
+        }
+        log.info("InfluxDB 3 dead-letter file for rejected rows: {}", deadLetterFile.toAbsolutePath());
+    }
+
+    private static InfluxDBClient createClient(InfluxDbProperties props) {
         if (props.token() == null || props.token().isBlank()
                 || props.token().startsWith("replace-with-")) {
             log.warn("InfluxDB 3 token is not configured yet. Set INFLUXDB3_TOKEN or influxdb.token in application.yml.");
         }
         char[] tokenChars = props.token() == null ? new char[0] : props.token().toCharArray();
-        this.client = InfluxDBClient.getInstance(props.host(), tokenChars, props.database());
+        InfluxDBClient created = InfluxDBClient.getInstance(props.host(), tokenChars, props.database());
         log.info("InfluxDB 3 client initialized: host={}, database={}, table={}",
                 props.host(), props.database(), props.table());
+        return created;
     }
 
-    public void writeSnapshot(DeviceKey deviceKey, PublishMode mode, Map<String, Object> tagValues, long timestampMs) {
-        writeSnapshot(deviceKey, mode, tagValues, timestampMs, null);
+    /** One device row of a write. */
+    public record SnapshotRow(
+            DeviceKey deviceKey, Map<String, Object> fields, long timestampMs, @Nullable RegisteredDeviceMeta meta) {
     }
 
-    public void writeSnapshot(
-            DeviceKey deviceKey,
-            PublishMode mode,
-            Map<String, Object> tagValues,
-            long timestampMs,
-            @Nullable RegisteredDeviceMeta deviceMeta) {
-        if (client == null) {
+    private record PendingRow(Point point, PublishMode mode) {
+    }
+
+    /** All rows of one MQTT message plus its acknowledgement, which runs only once the rows are stored. */
+    private record PendingMessage(List<PendingRow> rows, Runnable ack) {
+    }
+
+    /**
+     * Queues all rows of one MQTT message for writing. {@code ack} runs after InfluxDB has stored the
+     * rows (or they were saved to the dead-letter file); it runs even when {@code rows} is empty, in
+     * order with the other messages. If the writer is shutting down, {@code ack} never runs and the
+     * broker redelivers the message. Counters count rows, not requests.
+     */
+    public void writeSnapshots(PublishMode mode, List<SnapshotRow> rows, Runnable ack) {
+        if (client == null || batchWriter == null) {
+            ack.run(); // storage disabled: nothing to protect
             return;
         }
-        Point point = buildPoint(deviceKey, mode, tagValues, timestampMs, deviceMeta);
-        try {
-            client.writePoint(point);
-            if (mode == PublishMode.CYCLE) {
-                cycleWrites.incrementAndGet();
-            } else {
-                onChangeWrites.incrementAndGet();
-            }
-            log.info("InfluxDB 3 write OK: device={}, mode={}, fields={}, ts={}",
-                    deviceKey.fullName(), mode, tagValues.size(), Instant.ofEpochMilli(timestampMs));
-        } catch (Exception e) {
-            failedWrites.incrementAndGet();
-            log.error("InfluxDB 3 write failed for device={} mode={}: {}",
-                    deviceKey.fullName(), mode, e.getMessage());
+        List<PendingRow> pending = rows.stream()
+                .map(r -> new PendingRow(buildPoint(r.deviceKey(), mode, r.fields(), r.timestampMs(), r.meta()), mode))
+                .toList();
+        if (!batchWriter.add(new PendingMessage(pending, ack))) {
+            log.warn("InfluxDB writer is shutting down; {} row(s) not queued, MQTT message left unacknowledged "
+                    + "for redelivery", pending.size());
         }
+    }
+
+    /**
+     * Batch sink. Throwing means "not stored": {@link BatchWriter} retries the same batch with backoff and
+     * no message is acknowledged. Rows InfluxDB rejects as invalid go to the dead-letter file instead,
+     * because retrying them can never succeed.
+     */
+    private void writeBatch(List<PendingMessage> messages) {
+        List<PendingRow> rows = messages.stream().flatMap(m -> m.rows().stream()).toList();
+        if (!rows.isEmpty()) {
+            try {
+                client.writePoints(rows.stream().map(PendingRow::point).toList());
+                long cycle = rows.stream().filter(r -> r.mode() == PublishMode.CYCLE).count();
+                cycleWrites.addAndGet(cycle);
+                onChangeWrites.addAndGet(rows.size() - cycle);
+                log.debug("InfluxDB 3 write OK: messages={}, rows={}", messages.size(), rows.size());
+            } catch (RuntimeException e) {
+                failedWrites.addAndGet(rows.size());
+                if (!isRejectedData(e)) {
+                    throw e;
+                }
+                // Partial write: InfluxDB kept the valid rows; re-writing them on replay is an idempotent overwrite.
+                deadLetter(rows, e);
+            }
+        }
+        for (PendingMessage message : messages) {
+            try {
+                message.ack().run();
+            } catch (Exception e) {
+                log.warn("MQTT ack failed (message will be redelivered, write is idempotent): {}", e.getMessage());
+            }
+        }
+    }
+
+    static boolean isRejectedData(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof InfluxDBApiHttpException http) {
+                int code = http.statusCode();
+                return code >= 400 && code < 500 && !RETRYABLE_4XX.contains(code);
+            }
+        }
+        return false;
+    }
+
+    private synchronized void deadLetter(List<PendingRow> rows, Exception cause) {
+        List<String> lines = rows.stream().map(r -> r.point().toLineProtocol()).toList();
+        try {
+            Path parent = deadLetterFile.toAbsolutePath().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.write(deadLetterFile, lines, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException io) {
+            // Not stored anywhere yet: throw so the batch is retried and nothing is acknowledged.
+            throw new UncheckedIOException("Cannot write dead-letter file " + deadLetterFile, io);
+        }
+        deadLetteredWrites.addAndGet(rows.size());
+        log.error("InfluxDB 3 rejected {} row(s) as invalid; saved to dead-letter file {} for review/replay: {}",
+                rows.size(), deadLetterFile.toAbsolutePath(), cause.getMessage());
     }
 
     Point buildPoint(DeviceKey deviceKey, PublishMode mode, Map<String, Object> tagValues, long timestampMs) {
@@ -405,8 +507,21 @@ public class InfluxDbTelemetryService {
         return failedWrites.get();
     }
 
+    /** Rows InfluxDB rejected as invalid and that were saved to the dead-letter file. */
+    public long getDeadLetteredWrites() {
+        return deadLetteredWrites.get();
+    }
+
+    /** MQTT messages waiting to be written (and acknowledged). Growing steadily = InfluxDB can't keep up. */
+    public int getQueuedMessages() {
+        return batchWriter != null ? batchWriter.queuedCount() : 0;
+    }
+
     @PreDestroy
     public void close() {
+        if (batchWriter != null) {
+            batchWriter.close(); // last attempt for queued rows before the client goes away
+        }
         if (client != null) {
             try {
                 client.close();

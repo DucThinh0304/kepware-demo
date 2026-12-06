@@ -53,3 +53,6 @@ build/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+### Dead-letter telemetry (rejected rows, replay manually) ###
+dead-letter/

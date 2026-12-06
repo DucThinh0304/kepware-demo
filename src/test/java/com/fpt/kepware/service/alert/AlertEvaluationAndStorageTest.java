@@ -142,9 +142,38 @@ class AlertEvaluationAndStorageTest {
     }
 
     @Test
+    void badQualityHoldsFiringAlertAndReplayedBreachIsNotStoredTwice() {
+        AlertRuleResponse rule = alertRuleService.createRule(new AlertRuleRequest(
+                "Overheat", "Single condition", "DemoChannel", "Device1",
+                RuleType.STRUCTURED, AlertSeverity.CRITICAL,
+                new ConditionGroup(LogicalOperator.AND,
+                        List.of(SignalCondition.of("Tag01_Temperature", ConditionOperator.GT, 80.0)), List.of()),
+                null, "Overheat on ${asset}", 0, true, true));
+
+        String breach = payload(1_700_000_005_000L, 88.5, 55.0);
+        telemetryProcessingService.processMessage("kepware/cycle", PublishMode.CYCLE, breach);
+        assertThat(alertEventRepository.findAll()).singleElement()
+                .satisfies(a -> assertThat(a.getStatus()).isEqualTo(AlertStatus.OPEN));
+
+        // Temperature sensor goes bad: rule cannot see the value -> alert must stay OPEN, not auto-resolve.
+        telemetryProcessingService.processMessage("kepware/onchange", PublishMode.ON_CHANGE, """
+                {"timestamp": 1700000010000, "values": [
+                  {"id": "DemoChannel.Device1.Sensors.Tag01_Temperature", "v": 0, "q": false, "t": 1700000010000}
+                ]}
+                """);
+        assertThat(alertEventRepository.findAll()).singleElement()
+                .satisfies(a -> assertThat(a.getStatus()).isEqualTo(AlertStatus.OPEN));
+
+        // Replay of the original breach after in-memory state is lost -> same event time -> no second row.
+        alertEvaluationService.clearStateForRule(rule.id());
+        telemetryProcessingService.processMessage("kepware/cycle", PublishMode.CYCLE, breach);
+        assertThat(alertEventRepository.findAll()).hasSize(1);
+    }
+
+    @Test
     void influxDbAlertStorageBuildsAccurateLineProtocolAndSafeSql() {
         InfluxDbTelemetryService telemetryStub = new InfluxDbTelemetryService(
-                new InfluxDbProperties(false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry"));
+                new InfluxDbProperties(false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry", null, null));
         InfluxDbAlertStorageService influxAlerts = new InfluxDbAlertStorageService(
                 telemetryStub,
                 new AlertProperties(true, false, new AlertProperties.Storage(true, true, "asset_alerts")));

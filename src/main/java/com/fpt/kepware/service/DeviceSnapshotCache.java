@@ -6,7 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.ToIntFunction;
 
@@ -28,16 +30,24 @@ public class DeviceSnapshotCache {
 
     private static final class DeviceState {
         private final Map<String, Object> tags = new TreeMap<>();
+        private final Set<String> badQualityTags = new TreeSet<>();
         private Instant lastUpdatedAt;
 
         synchronized MergeResult mergeAndCopyWithPrevious(List<TagReading> readings, Instant updatedAt) {
             Map<String, Object> previous = Collections.unmodifiableMap(new LinkedHashMap<>(tags));
             for (TagReading reading : readings) {
-                tags.put(reading.tagName(), reading.value());
+                if (reading.goodQuality()) {
+                    tags.put(reading.tagName(), reading.value());
+                    badQualityTags.remove(reading.tagName());
+                } else {
+                    // Never carry a last-known value forward once the source reports it as bad.
+                    tags.remove(reading.tagName());
+                    badQualityTags.add(reading.tagName());
+                }
             }
             this.lastUpdatedAt = updatedAt;
             Map<String, Object> current = Collections.unmodifiableMap(new LinkedHashMap<>(tags));
-            return new MergeResult(current, previous);
+            return new MergeResult(current, previous, Set.copyOf(badQualityTags));
         }
 
         synchronized Snapshot copy() {
@@ -48,7 +58,9 @@ public class DeviceSnapshotCache {
     public record Snapshot(Map<String, Object> tags, Instant lastUpdatedAt) {
     }
 
-    public record MergeResult(Map<String, Object> currentTags, Map<String, Object> previousTags) {
+    /** {@code badQualityTags} are known tags currently reported bad; they are absent from {@code currentTags}. */
+    public record MergeResult(
+            Map<String, Object> currentTags, Map<String, Object> previousTags, Set<String> badQualityTags) {
     }
 
     private final ConcurrentHashMap<DeviceKey, DeviceState> states = new ConcurrentHashMap<>();

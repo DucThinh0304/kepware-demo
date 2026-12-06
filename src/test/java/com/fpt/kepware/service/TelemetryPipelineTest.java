@@ -30,6 +30,7 @@ class TelemetryPipelineTest {
     }
 
     private final List<WrittenPoint> written = new ArrayList<>();
+    private final List<Integer> batchSizes = new ArrayList<>();
     private KepwarePayloadParser parser;
     private DeviceSnapshotCache cache;
     private InfluxDbTelemetryService recordingInflux;
@@ -38,14 +39,20 @@ class TelemetryPipelineTest {
     @BeforeEach
     void setUp() {
         written.clear();
+        batchSizes.clear();
         parser = new KepwarePayloadParser(new ObjectMapper());
         cache = new DeviceSnapshotCache();
         InfluxDbProperties disabledInfluxProps = new InfluxDbProperties(
-                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry");
+                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry", null, null);
         recordingInflux = new InfluxDbTelemetryService(disabledInfluxProps) {
             @Override
-            public void writeSnapshot(DeviceKey deviceKey, PublishMode mode, Map<String, Object> tagValues, long timestampMs) {
-                written.add(new WrittenPoint(deviceKey, mode, new LinkedHashMap<>(tagValues), timestampMs));
+            public void writeSnapshots(PublishMode mode, List<SnapshotRow> rows, Runnable ack) {
+                if (!rows.isEmpty()) {
+                    batchSizes.add(rows.size());
+                }
+                for (SnapshotRow row : rows) {
+                    written.add(new WrittenPoint(row.deviceKey(), mode, new LinkedHashMap<>(row.fields()), row.timestampMs()));
+                }
             }
         };
         processor = new TelemetryProcessingService(
@@ -73,6 +80,7 @@ class TelemetryPipelineTest {
         processor.processMessage("kepware/cycle", PublishMode.CYCLE, fullCyclePayload);
 
         assertThat(written).hasSize(2);
+        assertThat(batchSizes).containsExactly(2); // both devices of one MQTT message -> one InfluxDB request
         assertThat(written.get(0).deviceKey()).isEqualTo(new DeviceKey("DemoChannel", "Device1"));
         assertThat(written.get(0).mode()).isEqualTo(PublishMode.CYCLE);
         assertThat(written.get(0).tags()).hasSize(10);
@@ -98,6 +106,36 @@ class TelemetryPipelineTest {
         assertThat(onChangePoint.tags()).hasSize(10);
         assertThat(onChangePoint.tags().get("Tag04_MotorSpeed")).isEqualTo(999.0);
         assertThat(onChangePoint.tags().get("Tag01_Temperature")).isEqualTo(1.0);
+    }
+
+    @Test
+    void badQualityTagIsDroppedFromRowInsteadOfRepeatingStaleValueAndRecoversWhenGood() {
+        processor.processMessage("kepware/cycle", PublishMode.CYCLE, buildPayload(1700000002000L, List.of("Device1")));
+        assertThat(written.getLast().tags()).containsEntry("Tag01_Temperature", 1.0);
+
+        String badTemp = """
+                {"timestamp": 1700000003000, "values": [
+                  {"id": "DemoChannel.Device1.Sensors.Tag01_Temperature", "v": 1, "q": false, "t": 1700000003000}
+                ]}
+                """;
+        processor.processMessage("kepware/onchange", PublishMode.ON_CHANGE, badTemp);
+
+        // Device is still written (bad tag counts as known), but without the stale value.
+        assertThat(written).hasSize(2);
+        Map<String, Object> badRow = written.getLast().tags();
+        assertThat(badRow).doesNotContainKey("Tag01_Temperature");
+        assertThat(badRow).containsEntry(TelemetryProcessingService.BAD_QUALITY_FIELD, "Tag01_Temperature");
+        assertThat(badRow).hasSize(10); // 9 good tags + bad_quality_tags marker
+
+        String goodAgain = """
+                {"timestamp": 1700000004000, "values": [
+                  {"id": "DemoChannel.Device1.Sensors.Tag01_Temperature", "v": 42, "q": true, "t": 1700000004000}
+                ]}
+                """;
+        processor.processMessage("kepware/onchange", PublishMode.ON_CHANGE, goodAgain);
+        Map<String, Object> recovered = written.getLast().tags();
+        assertThat(recovered).containsEntry("Tag01_Temperature", 42.0);
+        assertThat(recovered).doesNotContainKey(TelemetryProcessingService.BAD_QUALITY_FIELD);
     }
 
     @Test
@@ -163,17 +201,14 @@ class TelemetryPipelineTest {
     void onboardedDeviceOverridesGlobalExpectedTagsAndEnrichesInfluxPointWithBusinessMetadata() {
         List<RegisteredDeviceMeta> recordedMetas = new ArrayList<>();
         InfluxDbProperties disabledInfluxProps = new InfluxDbProperties(
-                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry");
+                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry", null, null);
         InfluxDbTelemetryService metaRecordingInflux = new InfluxDbTelemetryService(disabledInfluxProps) {
             @Override
-            public void writeSnapshot(
-                    DeviceKey deviceKey,
-                    PublishMode mode,
-                    Map<String, Object> tagValues,
-                    long timestampMs,
-                    RegisteredDeviceMeta meta) {
-                written.add(new WrittenPoint(deviceKey, mode, new LinkedHashMap<>(tagValues), timestampMs));
-                recordedMetas.add(meta);
+            public void writeSnapshots(PublishMode mode, List<SnapshotRow> rows, Runnable ack) {
+                for (SnapshotRow row : rows) {
+                    written.add(new WrittenPoint(row.deviceKey(), mode, new LinkedHashMap<>(row.fields()), row.timestampMs()));
+                    recordedMetas.add(row.meta());
+                }
             }
         };
 

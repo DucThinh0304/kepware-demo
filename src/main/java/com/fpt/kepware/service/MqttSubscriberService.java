@@ -90,13 +90,16 @@ public class MqttSubscriberService implements MqttCallbackExtended {
             if (client == null) {
                 client = new MqttClient(props.brokerUrl(), props.clientId(), new MemoryPersistence());
                 client.setCallback(this);
+                // Ack only after the data is stored (see telemetryListener); un-acked messages are redelivered.
+                client.setManualAcks(true);
             }
             if (client.isConnected()) {
                 return;
             }
             MqttConnectOptions options = new MqttConnectOptions();
             options.setAutomaticReconnect(true);
-            options.setCleanSession(true);
+            // Persistent session: the broker keeps QoS 1/2 messages for this client id while we are down.
+            options.setCleanSession(false);
             options.setConnectionTimeout(10);
             options.setKeepAliveInterval(30);
             if (props.username() != null && !props.username().isBlank()) {
@@ -153,7 +156,7 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     /** Registers a telemetry topic subscription using the default telemetry pipeline listener. */
     public void subscribe(TopicSubscription subscription) {
         Objects.requireNonNull(subscription, "subscription must not be null");
-        subscribe(subscription, telemetryListener(subscription.mode()));
+        register(subscription, telemetryListener(subscription.mode()));
     }
 
     /** Registers a topic with a custom {@link IMqttMessageListener} (survives reconnects). */
@@ -165,8 +168,17 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     public void subscribe(TopicSubscription subscription, IMqttMessageListener listener) {
         Objects.requireNonNull(subscription, "subscription must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
+        register(subscription, safeListener((topic, message) -> {
+            try {
+                listener.messageArrived(topic, message);
+            } finally {
+                ack(message); // custom listeners are synchronous: done (or failed for good) once they return
+            }
+        }));
+    }
 
-        IMqttMessageListener safeListener = safeListener(listener);
+    /** {@code safeListener} must already be exception-safe and ack its messages. */
+    private void register(TopicSubscription subscription, IMqttMessageListener safeListener) {
         subscriptions.put(subscription.topic(), new RegisteredSubscription(subscription, safeListener));
 
         IMqttClient activeClient = this.client;
@@ -212,7 +224,8 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     @Override
     public void messageArrived(String topic, MqttMessage message) {
         // Subscribed topics are dispatched directly to their per-topic IMqttMessageListener.
-        log.warn("Received MQTT message on topic '{}' with no registered listener", topic);
+        log.warn("Received MQTT message on topic '{}' with no registered listener; acking and ignoring it", topic);
+        ack(message); // otherwise it would hold a broker in-flight slot forever
     }
 
     @Override
@@ -227,8 +240,21 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     private IMqttMessageListener telemetryListener(PublishMode mode) {
         return safeListener((topic, message) -> {
             String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
-            processor.processMessage(topic, mode, payload);
+            processor.processMessage(topic, mode, payload, () -> ack(message));
         });
+    }
+
+    /** Sends PUBACK/PUBCOMP. Safe to call from any thread; a failed ack only causes a redelivery. */
+    private void ack(MqttMessage message) {
+        IMqttClient activeClient = this.client;
+        if (message.getQos() == 0 || activeClient == null) {
+            return;
+        }
+        try {
+            activeClient.messageArrivedComplete(message.getId(), message.getQos());
+        } catch (Exception e) {
+            log.warn("Could not ack MQTT message id={} ({}); broker will redeliver it", message.getId(), e.getMessage());
+        }
     }
 
     /** Guards Paho's callback thread against uncaught exceptions that would drop the connection. */

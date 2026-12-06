@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -146,6 +147,20 @@ public class AlertEvaluationService {
             Map<String, Object> currentSnapshot,
             Map<String, Object> previousSnapshot,
             long timestampMs) {
+        evaluate(deviceKey, mode, currentSnapshot, previousSnapshot, timestampMs, Set.of());
+    }
+
+    /**
+     * @param badQualityTags tags currently reported bad by the source; while any exist, a non-matching
+     *                       result is "unknown", so firing alerts are held instead of auto-resolved.
+     */
+    public void evaluate(
+            DeviceKey deviceKey,
+            PublishMode mode,
+            Map<String, Object> currentSnapshot,
+            Map<String, Object> previousSnapshot,
+            long timestampMs,
+            Set<String> badQualityTags) {
         if (!alertProperties.enabled() || currentSnapshot == null || currentSnapshot.isEmpty()) {
             return;
         }
@@ -167,7 +182,8 @@ public class AlertEvaluationService {
         );
 
         for (AlertRule rule : rules) {
-            evaluateSingleRule(rule, deviceKey, publishModeName, currentSnapshot, previousSnapshot, metadata, eventTime);
+            evaluateSingleRule(rule, deviceKey, publishModeName, currentSnapshot, previousSnapshot, metadata, eventTime,
+                    !badQualityTags.isEmpty());
         }
     }
 
@@ -178,7 +194,8 @@ public class AlertEvaluationService {
             Map<String, Object> currentSnapshot,
             Map<String, Object> previousSnapshot,
             Map<String, Object> metadata,
-            Instant eventTime) {
+            Instant eventTime,
+            boolean hasBadQualityTags) {
         try {
             rulesEvaluated.incrementAndGet();
             MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.getOrCompile(rule.id(), rule.mvelExpression());
@@ -206,6 +223,10 @@ public class AlertEvaluationService {
                             .addKeyValue("asset", deviceKey.fullName())
                             .log("Alert triggered: {}", renderedMessage);
                 }
+            } else if (hasBadQualityTags) {
+                // shortcut: holds every rule of the device, not only rules reading the bad tag; narrow it if
+                // devices often run with one failed sensor.
+                log.debug("Holding alert state for rule {} on {}: bad-quality tags present", rule.id(), deviceKey.fullName());
             } else if (rule.autoResolve()) {
                 if (state.markResolvedIfFiring()) {
                     storageDispatcher.recordResolvedAlert(rule, publishModeName, currentSnapshot, eventTime);

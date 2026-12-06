@@ -26,6 +26,7 @@ import jakarta.persistence.criteria.Predicate;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -94,6 +95,15 @@ public class AlertStorageDispatcher {
                 AlertEventEntity saved = alertEventRepository.save(entity);
                 savedAlertId = saved.getId();
                 postgresWrites.incrementAndGet();
+            } catch (DataIntegrityViolationException e) {
+                // Same rule + asset + event time already stored: a replay, not a new alert. Skip both sinks.
+                log.atWarn()
+                        .addKeyValue("event", "postgres_alert_duplicate_skipped")
+                        .addKeyValue("ruleId", rule.id())
+                        .addKeyValue("asset", rule.channelName() + "." + rule.assetName())
+                        .addKeyValue("triggeredAt", triggeredAt)
+                        .log("Duplicate triggered alert ignored");
+                return null;
             } catch (Exception e) {
                 postgresFailures.incrementAndGet();
                 log.atError()

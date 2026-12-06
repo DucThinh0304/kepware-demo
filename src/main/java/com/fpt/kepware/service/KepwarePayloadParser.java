@@ -68,29 +68,26 @@ public class KepwarePayloadParser {
                 continue;
             }
 
+            DeviceKey deviceKey = new DeviceKey(parts[0], parts[1]);
+            String tagName = parts[parts.length - 1];
+            long itemTimestamp = item.path("t").asLong(batchTimestamp);
+
+            // Bad quality is forwarded (value=null) so the snapshot cache drops the stale last-known value.
+            if (!item.path("q").asBoolean(true)) {
+                log.debug("Bad-quality reading for tag {}", id);
+                byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
+                        .add(new TagReading(tagName, null, false, itemTimestamp));
+                continue;
+            }
+
             JsonNode valueNode = item.get("v");
             if (valueNode == null || valueNode.isNull()) {
                 log.debug("Skipping null value for tag {}", id);
                 continue;
             }
 
-            boolean goodQuality = item.path("q").asBoolean(true);
-            if (!goodQuality) {
-                log.warn("Skipping bad-quality reading for tag {}", id);
-                continue;
-            }
-
-            Object value = extractValue(valueNode);
-            if (value == null) {
-                continue;
-            }
-
-            DeviceKey deviceKey = new DeviceKey(parts[0], parts[1]);
-            String tagName = parts[parts.length - 1];
-            long itemTimestamp = item.path("t").asLong(batchTimestamp);
-
             byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
-                    .add(new TagReading(tagName, value, true, itemTimestamp));
+                    .add(new TagReading(tagName, extractValue(valueNode), true, itemTimestamp));
         }
 
         return new ParsedPayload(batchTimestamp, byDevice);
