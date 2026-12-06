@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,11 +24,18 @@ import org.springframework.stereotype.Service;
 public class CsvExportService {
 
     private static final List<String> FIXED_COLUMNS = List.of("time", "channel", "device", "publish_mode");
+    private static final Set<String> IDENTITY_COLUMNS = Set.of(
+            "time", "channel", "device", "publish_mode", "serial_number", "device_type", "device_name",
+            "bad_quality_tags");
     private static final DateTimeFormatter FILE_TS = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
             .withZone(ZoneOffset.UTC);
 
     public void writeCsv(List<Map<String, Object>> rows, Writer writer) throws IOException {
-        List<String> columns = resolveColumns(rows);
+        writeCsv(resolveColumns(rows), rows, writer);
+    }
+
+    /** Writes the given columns in the given order (used for hand-written SQL results). */
+    public void writeCsv(List<String> columns, List<Map<String, Object>> rows, Writer writer) throws IOException {
         writeRow(columns, writer);
 
         for (Map<String, Object> row : rows) {
@@ -39,6 +47,35 @@ public class CsvExportService {
             writeRow(values, writer);
         }
         writer.flush();
+    }
+
+    /**
+     * Export "by tag": keeps the identity columns plus the chosen tag columns, and drops rows where none
+     * of the chosen tags has a value (e.g. ON_CHANGE rows for other tags). No tags = rows unchanged.
+     */
+    public static List<Map<String, Object>> selectTags(List<Map<String, Object>> rows, List<String> tags) {
+        if (tags == null || tags.isEmpty()) {
+            return rows;
+        }
+        List<Map<String, Object>> selected = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> kept = new LinkedHashMap<>();
+            boolean hasValue = false;
+            for (Map.Entry<String, Object> entry : row.entrySet()) {
+                if (IDENTITY_COLUMNS.contains(entry.getKey())) {
+                    kept.put(entry.getKey(), entry.getValue());
+                }
+            }
+            for (String tag : tags) {
+                Object value = row.get(tag.trim());
+                kept.put(tag.trim(), value);
+                hasValue |= value != null;
+            }
+            if (hasValue) {
+                selected.add(kept);
+            }
+        }
+        return selected;
     }
 
     public String toCsv(List<Map<String, Object>> rows) {

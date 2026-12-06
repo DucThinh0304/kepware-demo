@@ -65,7 +65,7 @@ class KepwareAndOpcUaControllerTest {
                         new ChannelController(channelService),
                         new AssetController(deviceService, opcUaClientService),
                         new SignalController(signalService),
-                        new IotGatewayController(iotGatewayService),
+                        new IotGatewayController(iotGatewayService, null),
                         new OpcUaController(opcUaClientService),
                         new CacheController(cacheManager, cacheProps))
                 .setControllerAdvice(new GlobalExceptionHandler())

@@ -100,7 +100,8 @@ class AlertEvaluationAndStorageTest {
                 "Overheat on ${asset}: T=${Tag01_Temperature}, P=${Tag02_Pressure}",
                 60,
                 true,
-                true
+                true,
+                null
         ));
         assertThat(Files.exists(rulesTempDir.resolve("alert-rules.csv"))).isTrue();
 
@@ -148,7 +149,7 @@ class AlertEvaluationAndStorageTest {
                 RuleType.STRUCTURED, AlertSeverity.CRITICAL,
                 new ConditionGroup(LogicalOperator.AND,
                         List.of(SignalCondition.of("Tag01_Temperature", ConditionOperator.GT, 80.0)), List.of()),
-                null, "Overheat on ${asset}", 0, true, true));
+                null, "Overheat on ${asset}", 0, true, true, null));
 
         String breach = payload(1_700_000_005_000L, 88.5, 55.0);
         telemetryProcessingService.processMessage("kepware/cycle", PublishMode.CYCLE, breach);

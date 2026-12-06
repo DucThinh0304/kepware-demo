@@ -82,7 +82,7 @@ public class AlertRuleService {
                 request.resolvedRuleType(), request.conditionGroup(), request.mvelExpression());
 
         AlertRule candidate = toCandidateRule(request, channelName, assetName, ruleName, resolved);
-        AlertRule saved = ruleStore.update(id, candidate);
+        AlertRule saved = ruleStore.update(id, candidate, request.expectedUpdatedAt());
 
         log.atInfo()
                 .addKeyValue("event", "alert_rule_updated")

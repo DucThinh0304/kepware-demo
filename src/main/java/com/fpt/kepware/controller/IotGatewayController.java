@@ -1,8 +1,11 @@
 package com.fpt.kepware.controller;
 
+import com.fpt.kepware.dto.GatewayProvisionRequest;
+import com.fpt.kepware.dto.GatewayProvisionResult;
 import com.fpt.kepware.dto.IotItemRequest;
 import com.fpt.kepware.dto.MqttClientRequest;
 import com.fpt.kepware.dto.RestServerRequest;
+import com.fpt.kepware.service.GatewayProvisioningService;
 import com.fpt.kepware.service.IotGatewayService;
 
 import jakarta.validation.Valid;
@@ -16,9 +19,18 @@ import org.springframework.web.bind.annotation.*;
 public class IotGatewayController {
 
     private final IotGatewayService iotGateway;
+    private final GatewayProvisioningService provisioning;
 
-    public IotGatewayController(IotGatewayService iotGateway) {
+    public IotGatewayController(IotGatewayService iotGateway, GatewayProvisioningService provisioning) {
         this.iotGateway = iotGateway;
+        this.provisioning = provisioning;
+    }
+
+    /** One call: MQTT client agent + IoT items for the chosen devices (all their tags) and single tags. */
+    @PostMapping("/provision")
+    public GatewayProvisionResult provision(@Valid @RequestBody GatewayProvisionRequest request,
+                                            @RequestParam(defaultValue = "false") boolean dryRun) {
+        return provisioning.provision(request, dryRun);
     }
 
     // ---- MQTT clients ----

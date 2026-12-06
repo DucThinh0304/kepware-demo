@@ -134,9 +134,10 @@ public class OnboardingController {
             @RequestParam(defaultValue = "-1h") String range,
             @RequestParam(required = false) String start,
             @RequestParam(required = false) String stop,
-            @RequestParam(defaultValue = "10000") int limit) {
-        List<Map<String, Object>> rows = onboardingService.queryTelemetryForExportBySerial(
-                serialNumber, mode, range, parseInstant(start, "start"), parseInstant(stop, "stop"), limit);
+            @RequestParam(defaultValue = "10000") int limit,
+            @RequestParam(required = false) List<String> tags) {
+        List<Map<String, Object>> rows = CsvExportService.selectTags(onboardingService.queryTelemetryForExportBySerial(
+                serialNumber, mode, range, parseInstant(start, "start"), parseInstant(stop, "stop"), limit), tags);
 
         String filename = csvExportService.buildFilename(serialNumber, null, mode, Instant.now());
         StreamingResponseBody body = outputStream -> {

@@ -155,7 +155,7 @@ public class TelemetryController {
             String start,
             String stop,
             int limit) {
-        return exportCsv(channel, device, null, null, mode, range, start, stop, limit, null, null);
+        return exportCsv(channel, device, null, null, mode, range, start, stop, limit, null, null, null);
     }
 
     public ResponseEntity<StreamingResponseBody> exportCsv(
@@ -168,7 +168,7 @@ public class TelemetryController {
             int limit,
             String expression,
             Long ruleId) {
-        return exportCsv(channel, device, null, null, mode, range, start, stop, limit, expression, ruleId);
+        return exportCsv(channel, device, null, null, mode, range, start, stop, limit, expression, ruleId, null);
     }
 
     /**
@@ -189,7 +189,8 @@ public class TelemetryController {
             @RequestParam(required = false) String stop,
             @RequestParam(defaultValue = "10000") int limit,
             @RequestParam(required = false) String expression,
-            @RequestParam(required = false) Long ruleId) {
+            @RequestParam(required = false) Long ruleId,
+            @RequestParam(required = false) List<String> tags) {
         boolean filtered = (expression != null && !expression.isBlank()) || ruleId != null;
         String resolvedExpr = filtered
                 ? alertRuleService.resolveDynamicExpression(expression, null, ruleId)
@@ -208,6 +209,8 @@ public class TelemetryController {
         if (filtered) {
             rows = csvFilterService.filterRows(rows, resolvedExpr);
         }
+        // after the MVEL filter, which may reference tags that are not exported
+        rows = CsvExportService.selectTags(rows, tags);
 
         String nameChannel = (serialNumber != null && !serialNumber.isBlank()) ? serialNumber : channel;
         String baseFilename = csvExport.buildFilename(nameChannel, device, mode, Instant.now());

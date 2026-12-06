@@ -350,6 +350,20 @@ public class InfluxDbTelemetryService {
                 + " LIMIT " + limit;
     }
 
+    /** Runs a hand-written SQL query (already checked by SqlQueryService); keeps the SELECT's column order. */
+    public List<Map<String, Object>> queryRawSql(String sql, int maxRows) {
+        if (client == null) {
+            throw new IllegalStateException("InfluxDB 3 is disabled");
+        }
+        try (Stream<Map<String, Object>> stream = client.queryRows(sql)) {
+            return stream.limit(maxRows).map(raw -> {
+                Map<String, Object> row = new LinkedHashMap<>(raw);
+                row.computeIfPresent("time", (k, v) -> formatTimestamp(v));
+                return row;
+            }).toList();
+        }
+    }
+
     private List<Map<String, Object>> executeSqlQuery(String sql) {
         if (client == null) {
             throw new IllegalStateException("InfluxDB 3 is disabled");

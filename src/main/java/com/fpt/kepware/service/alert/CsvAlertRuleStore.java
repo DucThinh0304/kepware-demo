@@ -189,11 +189,23 @@ public class CsvAlertRuleStore {
      * Updates an existing rule in its owning CSV file and refreshes the in-memory cache.
      */
     public AlertRule update(Long id, AlertRule candidate) {
+        return update(id, candidate, null);
+    }
+
+    /**
+     * Same, but refuses the save when {@code expectedUpdatedAt} is given and the rule has changed since
+     * (another user saved first), so concurrent editors cannot silently overwrite each other.
+     */
+    public AlertRule update(Long id, AlertRule candidate, Instant expectedUpdatedAt) {
         synchronized (reloadLock) {
             RuleCacheSnapshot previous = cache.get();
             AlertRule existing = previous.byId().get(id);
             if (existing == null) {
                 throw AlertRuleException.notFound("Alert rule not found with id=" + id);
+            }
+            if (expectedUpdatedAt != null && !expectedUpdatedAt.equals(existing.updatedAt())) {
+                throw AlertRuleException.conflict("Alert rule id=" + id + " was changed by someone else at "
+                        + existing.updatedAt() + "; reload it and apply your change again");
             }
 
             String uniqueAssetName = uniqueKey(candidate.channelName(), candidate.assetName(), candidate.name());

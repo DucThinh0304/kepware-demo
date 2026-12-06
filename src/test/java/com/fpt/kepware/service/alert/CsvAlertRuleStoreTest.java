@@ -232,5 +232,18 @@ class CsvAlertRuleStoreTest {
         assertThat(store.findById(50L).orElseThrow().sourceFile()).isEqualTo("always-on.csv");
         assertThat(store.findById(52L).orElseThrow().enabled()).isFalse();
         assertThat(store.findById(52L).orElseThrow().sourceFile()).isEqualTo("alert-rules.csv");
+
+        // Two editors loaded rule #50 at the same version (updatedAt survives the CSV round-trip)
+        java.time.Instant loaded = store.findById(50L).orElseThrow().updatedAt();
+        AlertRule edit = new AlertRule(
+                50L, "AlwaysOnVibration", "First editor", "DemoChannel", "Device1",
+                RuleType.MVEL, AlertSeverity.CRITICAL, null, "Tag03_Vibration > 11.0",
+                Set.of("Tag03_Vibration"), null, 0, true, true, null, null, null);
+        store.update(50L, edit, loaded);
+        assertThatThrownBy(() -> store.update(50L, edit, loaded))
+                .isInstanceOf(AlertRuleException.class)
+                .extracting(e -> ((AlertRuleException) e).getErrorCode())
+                .isEqualTo("ALERT_RULE_CONFLICT");
+        assertThat(store.findById(50L).orElseThrow().description()).isEqualTo("First editor");
     }
 }

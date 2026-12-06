@@ -1,0 +1,702 @@
+### ============================================================
+### Customer flows: end-to-end scenarios (test.http lists every endpoint by requirement)
+###
+### Run the flows top to bottom: later flows use the devices onboarded in flows 1 and 2.
+### Kepware naming created by onboarding:
+###   channel = serial number, device = sanitized device name, tag group = "Monitored",
+###   tag = metric name.  e.g. SN-CNC-001.CNC_Mill_A.Monitored.spindle_speed
+### ============================================================
+
+@app = http://localhost:8080
+@influx = http://127.0.0.1:8181
+@influxToken = replace-with-influxdb3-token
+@influxDb = kepware_telemetry
+
+
+### ============================================================
+### FLOW 1: Onboard ONE device with a JSON body
+### One call creates: Kepware channel + device + tag group + one tag per monitor
+### + IoT Gateway MQTT client (shared per publish mode) + one IoT item per tag
+### + a registry row in Postgres. Re-sending the same body is safe (idempotent upsert).
+### ============================================================
+
+### 1.1 (optional) See which device types and monitors exist
+GET {{app}}/api/onboarding/templates
+Accept: application/json
+
+### 1.2 Preview: shows what would be created, changes nothing
+POST {{app}}/api/onboarding/devices?dryRun=true
+Content-Type: application/json
+
+{
+  "deviceType": "Pump",
+  "serialNumber": "SN-PUMP-001",
+  "deviceName": "Cooling Pump Line 1",
+  "monitors": ["temperature", "pressure", "flow_rate"],
+  "publishMode": "CYCLE"
+}
+
+### 1.3 Onboard for real
+POST {{app}}/api/onboarding/devices
+Content-Type: application/json
+
+{
+  "deviceType": "Pump",
+  "serialNumber": "SN-PUMP-001",
+  "deviceName": "Cooling Pump Line 1",
+  "monitors": ["temperature", "pressure", "flow_rate"],
+  "publishMode": "CYCLE"
+}
+
+### 1.4 Verify: the device, its monitors and status (PROVISIONED / PARTIAL / FAILED)
+GET {{app}}/api/onboarding/devices/SN-PUMP-001
+
+### 1.5 Verify: data is flowing (give it a few seconds)
+GET {{app}}/api/onboarding/devices/SN-PUMP-001/telemetry?range=-5m&limit=5
+
+
+### ============================================================
+### FLOW 2: Onboard MANY devices from a CSV file
+### Columns: device_type,serial_number,device_name,monitors,device_address,publish_mode
+### monitors: ';'-separated list or ALL. Each row gets the same setup as flow 1.
+### ============================================================
+
+### 2.1 Preview the file (row-level errors are reported, nothing is created)
+POST {{app}}/api/onboarding/import?dryRun=true
+Content-Type: multipart/form-data; boundary=----Boundary
+
+------Boundary
+Content-Disposition: form-data; name="file"; filename="sample-devices.csv"
+Content-Type: text/csv
+
+< ./sample-devices.csv
+------Boundary--
+
+### 2.2 Import for real
+POST {{app}}/api/onboarding/import
+Content-Type: multipart/form-data; boundary=----Boundary
+
+------Boundary
+Content-Disposition: form-data; name="file"; filename="sample-devices.csv"
+Content-Type: text/csv
+
+< ./sample-devices.csv
+------Boundary--
+
+### 2.3 Later: add monitors to an existing device by re-sending its row (existing tags are kept)
+###     running_status is a writable register, used by the remote stop/start in flow 6
+POST {{app}}/api/onboarding/import
+Content-Type: multipart/form-data; boundary=----Boundary
+
+------Boundary
+Content-Disposition: form-data; name="file"; filename="add-monitors.csv"
+Content-Type: text/csv
+
+device_type,serial_number,device_name,monitors,device_address,publish_mode
+Pump,SN-PUMP-001,Cooling Pump Line 1,"temperature;pressure;flow_rate;vibration;running_status",,CYCLE
+------Boundary--
+
+### 2.4 Verify: all onboarded devices (filter with ?deviceType=Pump&search=SN-)
+GET {{app}}/api/onboarding/devices
+
+
+### ============================================================
+### FLOW 3: New IoT Gateway that publishes a chosen set of EXISTING tags/devices
+### "devices": whole devices (every tag, nested tag groups included), given as an onboarded
+###             serial number ("SN-MTR-001") or "Channel.Device" (e.g. a hand-made DemoChannel.Device1)
+### "tags":    single tags as full paths "Channel.Device.Group.Tag"
+### The MQTT client always publishes to the topic this app stores for its mode
+### (CYCLE -> kepware/cycle, ON_CHANGE -> kepware/onchange). Idempotent: existing items are skipped.
+### Note: a device that was NOT onboarded is stored only once 10 of its tags have arrived
+### (telemetry.expected-tags-per-device); until then it shows up in /api/telemetry/status skippedIncomplete.
+### ============================================================
+
+### 3.1 Preview: lists every tag that would be added, creates nothing
+POST {{app}}/api/iot-gateway/provision?dryRun=true
+Content-Type: application/json
+
+{
+  "name": "LineA_Gateway",
+  "description": "Line A dashboard feed",
+  "publishMode": "CYCLE",
+  "publishRateMs": 1000,
+  "devices": ["SN-MTR-001"],
+  "tags": [
+    "SN-CNC-001.CNC_Mill_A.Monitored.spindle_speed",
+    "SN-PUMP-001.Cooling_Pump_Line_1.Monitored.pressure"
+  ]
+}
+
+### 3.2 Create it
+POST {{app}}/api/iot-gateway/provision
+Content-Type: application/json
+
+{
+  "name": "LineA_Gateway",
+  "description": "Line A dashboard feed",
+  "publishMode": "CYCLE",
+  "publishRateMs": 1000,
+  "devices": ["SN-MTR-001"],
+  "tags": [
+    "SN-CNC-001.CNC_Mill_A.Monitored.spindle_speed",
+    "SN-PUMP-001.Cooling_Pump_Line_1.Monitored.pressure"
+  ]
+}
+
+### 3.3 An ON_CHANGE gateway for a whole device given as Channel.Device
+POST {{app}}/api/iot-gateway/provision
+Content-Type: application/json
+
+{
+  "name": "Alarms_OnChange",
+  "publishMode": "ON_CHANGE",
+  "devices": ["SN-ENV-001.Cleanroom_Sensor_North"]
+}
+
+### 3.4 Verify: the items the new gateway publishes
+GET {{app}}/api/iot-gateway/mqtt-clients/LineA_Gateway/iot-items
+
+### 3.5 Remove the gateway again (its items go with it; tags and devices stay)
+DELETE {{app}}/api/iot-gateway/mqtt-clients/LineA_Gateway
+
+
+### ============================================================
+### FLOW 4: Export telemetry to CSV
+### Every export is UTF-8 CSV, opens in Excel; headers X-Total-Rows / X-Matched-Rows give counts.
+### Time: range=-1h|-24h|-7d  OR  start=...Z&stop=...Z (UTC, ISO-8601).
+### ============================================================
+
+### 4.1 By device (serial number), last hour
+GET {{app}}/api/onboarding/devices/SN-PUMP-001/export/csv?range=-1h
+
+### 4.2 By device (Kepware channel + device name, works for non-onboarded devices too)
+GET {{app}}/api/telemetry/export/csv?channel=DemoChannel&device=Device1&range=-1h
+
+### 4.3 By device type: every Pump in one file
+GET {{app}}/api/telemetry/export/csv?deviceType=Pump&range=-24h
+
+### 4.4 By tag: only temperature and pressure columns (rows with neither are left out)
+GET {{app}}/api/telemetry/export/csv?deviceType=Pump&tags=temperature,pressure&range=-24h
+
+### 4.5 By tag, for one device
+GET {{app}}/api/onboarding/devices/SN-CNC-001/export/csv?tags=spindle_speed&range=-1h
+
+### 4.6 By exact time window (a shift: 06:00-14:00 UTC)
+GET {{app}}/api/telemetry/export/csv?serialNumber=SN-PUMP-001&start=2026-12-07T06:00:00Z&stop=2026-12-07T14:00:00Z
+
+### 4.7 By publish mode: only ON_CHANGE events
+GET {{app}}/api/telemetry/export/csv?serialNumber=SN-ENV-001&mode=ON_CHANGE&range=-24h
+
+### 4.8 By value: only rows where the pump ran hot (MVEL condition)
+GET {{app}}/api/telemetry/export/csv?serialNumber=SN-PUMP-001&range=-24h&expression=temperature%20%3E%2080
+
+### 4.9 Everything combined: tag + time + value
+GET {{app}}/api/telemetry/export/csv?deviceType=Pump&tags=temperature&start=2026-12-07T00:00:00Z&stop=2026-12-07T23:59:59Z&expression=temperature%20%3E%2080
+
+### 4.10 Alerts to CSV (from Postgres)
+GET {{app}}/api/alerts/export/csv?source=postgres&channel=SN-PUMP-001
+
+
+### ============================================================
+### FLOW 5a: SQL by hand THROUGH Spring  (POST /api/sql/query)
+### database: "influx" (telemetry) or "postgres" (alerts, onboarded devices)
+### Read-only: one SELECT/WITH statement; Postgres runs in a READ ONLY transaction, 10 s timeout.
+### limit: max rows returned (default 1000, max 10000).
+### Accept: application/json -> JSON rows, Accept: text/csv -> CSV file.
+### ============================================================
+
+### 5a.1 Telemetry: hourly average temperature per pump today (InfluxDB 3 SQL)
+POST {{app}}/api/sql/query
+Content-Type: application/json
+Accept: application/json
+
+{
+  "database": "influx",
+  "sql": "SELECT date_bin(INTERVAL '1 hour', time) AS hour, serial_number, avg(temperature) AS avg_temp, max(temperature) AS max_temp FROM device_telemetry WHERE device_type = 'Pump' AND time >= now() - INTERVAL '24 hours' GROUP BY 1, 2 ORDER BY 1, 2"
+}
+
+### 5a.2 Telemetry: latest row per device, as CSV
+POST {{app}}/api/sql/query
+Content-Type: application/json
+Accept: text/csv
+
+{
+  "database": "influx",
+  "sql": "SELECT channel, device, max(time) AS last_seen FROM device_telemetry WHERE time >= now() - INTERVAL '1 day' GROUP BY channel, device ORDER BY last_seen DESC"
+}
+
+### 5a.3 Alerts: open alerts per device and severity (Postgres)
+POST {{app}}/api/sql/query
+Content-Type: application/json
+Accept: application/json
+
+{
+  "database": "postgres",
+  "sql": "SELECT channel_name, asset_name, severity, count(*) AS open_alerts, min(triggered_at) AS oldest FROM alert_events WHERE status <> 'RESOLVED' GROUP BY 1, 2, 3 ORDER BY open_alerts DESC"
+}
+
+### 5a.4 Onboarding registry: devices and how many monitors each has, as CSV
+POST {{app}}/api/sql/query
+Content-Type: application/json
+Accept: text/csv
+
+{
+  "database": "postgres",
+  "sql": "SELECT d.serial_number, d.device_type, d.status, count(m.id) AS monitors FROM onboarded_devices d LEFT JOIN onboarded_monitors m ON m.device_id = d.id GROUP BY 1, 2, 3 ORDER BY 1",
+  "limit": 500
+}
+
+### 5a.5 Rejected (400): writes are not allowed
+POST {{app}}/api/sql/query
+Content-Type: application/json
+
+{
+  "database": "postgres",
+  "sql": "DELETE FROM alert_events"
+}
+
+
+### ============================================================
+### FLOW 5b: SQL by hand WITHOUT Spring (straight to the databases)
+### ============================================================
+
+### 5b.1 InfluxDB 3 HTTP API: JSON
+POST {{influx}}/api/v3/query_sql
+Authorization: Bearer {{influxToken}}
+Content-Type: application/json
+
+{
+  "db": "{{influxDb}}",
+  "q": "SELECT time, serial_number, temperature, pressure FROM device_telemetry WHERE serial_number = 'SN-PUMP-001' AND time >= now() - INTERVAL '15 minutes' ORDER BY time DESC LIMIT 20",
+  "format": "json"
+}
+
+### 5b.2 InfluxDB 3 HTTP API: CSV
+POST {{influx}}/api/v3/query_sql
+Authorization: Bearer {{influxToken}}
+Content-Type: application/json
+
+{
+  "db": "{{influxDb}}",
+  "q": "SELECT * FROM device_telemetry WHERE device_type = 'Pump' AND time >= now() - INTERVAL '1 hour' ORDER BY time",
+  "format": "csv"
+}
+
+### 5b.3 InfluxDB 3: list the tables and columns you can query
+POST {{influx}}/api/v3/query_sql
+Authorization: Bearer {{influxToken}}
+Content-Type: application/json
+
+{
+  "db": "{{influxDb}}",
+  "q": "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'iox' ORDER BY table_name, column_name",
+  "format": "json"
+}
+
+### 5b.4 InfluxDB 3 alert history (asset_alerts table)
+POST {{influx}}/api/v3/query_sql
+Authorization: Bearer {{influxToken}}
+Content-Type: application/json
+
+{
+  "db": "{{influxDb}}",
+  "q": "SELECT * FROM asset_alerts WHERE time >= now() - INTERVAL '24 hours' ORDER BY time DESC LIMIT 50",
+  "format": "json"
+}
+
+### 5b.5 Postgres has no HTTP API; use psql from a terminal:
+#   psql "postgresql://postgres:<password>@127.0.0.1:5432/kepware_alerts" \
+#     -c "SELECT channel_name, asset_name, severity, status, triggered_at FROM alert_events ORDER BY triggered_at DESC LIMIT 20"
+#   CSV file:
+#   psql "postgresql://postgres:<password>@127.0.0.1:5432/kepware_alerts" \
+#     -c "\copy (SELECT * FROM onboarded_devices) TO 'devices.csv' CSV HEADER"
+#   InfluxDB 3 CLI equivalent:
+#   influxdb3 query --database kepware_telemetry --format csv "SELECT * FROM device_telemetry LIMIT 10"
+
+
+### ============================================================
+### FLOW 6: Live values and remote control over OPC-UA
+### Reads the value Kepware holds right now (no wait for the next MQTT publish), writes setpoints,
+### and takes a device offline. A tag is addressed either by channel + device + tag
+### (tag = "Group.Tag") or by its OPC-UA nodeId "ns=2;s=Channel.Device.Group.Tag".
+### Writes only work on writable tags (Simulator registers like B0001/K0001, real PLC addresses);
+### Simulator functions such as RAMP()/SINE() are read-only.
+### ============================================================
+
+### 6.1 Is the OPC-UA connection up?
+GET {{app}}/api/opcua/status
+
+### 6.2 Read one live value: pump temperature right now
+GET {{app}}/api/opcua/tags?channel=SN-PUMP-001&device=Cooling_Pump_Line_1&tag=Monitored.temperature
+
+### 6.3 Read a live dashboard panel in one round-trip (several devices at once)
+POST {{app}}/api/opcua/tags/read
+Content-Type: application/json
+
+{
+  "nodeIds": [
+    "ns=2;s=SN-PUMP-001.Cooling_Pump_Line_1.Monitored.temperature",
+    "ns=2;s=SN-PUMP-001.Cooling_Pump_Line_1.Monitored.pressure",
+    "ns=2;s=SN-CNC-001.CNC_Mill_A.Monitored.spindle_speed",
+    "ns=2;s=SN-ENV-001.Cleanroom_Sensor_North.Monitored.co2_ppm"
+  ]
+}
+
+### 6.4 Remote stop: switch the pump off (needs running_status from flow 2.3)
+POST {{app}}/api/opcua/tags/write
+Content-Type: application/json
+
+{
+  "channel": "SN-PUMP-001",
+  "device": "Cooling_Pump_Line_1",
+  "tag": "Monitored.running_status",
+  "value": false
+}
+
+### 6.5 Confirm the pump is stopped
+GET {{app}}/api/opcua/tags?nodeId=ns=2;s=SN-PUMP-001.Cooling_Pump_Line_1.Monitored.running_status
+
+### 6.6 Remote start again
+POST {{app}}/api/opcua/tags/write
+Content-Type: application/json
+
+{
+  "nodeId": "ns=2;s=SN-PUMP-001.Cooling_Pump_Line_1.Monitored.running_status",
+  "value": true
+}
+
+### 6.7 Write a setpoint (data type is detected from the tag; numbers are converted)
+POST {{app}}/api/opcua/tags/write
+Content-Type: application/json
+
+{
+  "nodeId": "ns=2;s=DemoChannel.Device1.Sensors.Tag04_MotorSpeed",
+  "value": 1500
+}
+
+### 6.8 Maintenance: take a device offline (Kepware stops polling it, no data, no alerts)
+PUT {{app}}/api/assets/CNC_Mill_A/disable?channelName=SN-CNC-001
+
+### 6.9 Check it
+GET {{app}}/api/assets/CNC_Mill_A/status?channelName=SN-CNC-001
+
+### 6.10 Back in service
+PUT {{app}}/api/assets/CNC_Mill_A/enable?channelName=SN-CNC-001
+
+
+### ============================================================
+### FLOW 7: Alert rules, from simple to advanced
+### A rule watches one device: channelName = serial number, assetName = Kepware device name,
+### signal names = monitor names (temperature, pressure, ...).
+### Two ways to write the condition:
+###   STRUCTURED: JSON conditions (operator + value), no code, maps 1:1 to a form in a UI.
+###               Operators: GT GTE LT LTE EQ NEQ BETWEEN OUT_OF_RANGE IN CONTAINS, grouped with AND/OR.
+###   MVEL:       a formula, for engineers who need maths across signals.
+### Rules are saved in alert-rules/alert-rules.csv and are active immediately.
+### cooldownSeconds: no repeat alert within this time; autoResolve: closes when the condition clears.
+### ============================================================
+
+@ruleId = 1
+
+### 7.1 Simplest: "tell me when the pump gets hot"
+POST {{app}}/api/alert-rules
+Content-Type: application/json
+
+{
+  "name": "Pump overheating",
+  "description": "Pump temperature above 85 C",
+  "channelName": "SN-PUMP-001",
+  "assetName": "Cooling_Pump_Line_1",
+  "ruleType": "STRUCTURED",
+  "severity": "WARNING",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [
+      { "signalName": "temperature", "operator": "GT", "value": 85.0 }
+    ]
+  },
+  "messageTemplate": "${asset}: temperature ${temperature} C is above 85 C",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### 7.2 Operating window: "pressure must stay between 20 and 75 bar"
+POST {{app}}/api/alert-rules
+Content-Type: application/json
+
+{
+  "name": "Pump pressure out of range",
+  "channelName": "SN-PUMP-001",
+  "assetName": "Cooling_Pump_Line_1",
+  "ruleType": "STRUCTURED",
+  "severity": "WARNING",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [
+      { "signalName": "pressure", "operator": "OUT_OF_RANGE", "value": 20.0, "maxValue": 75.0 }
+    ]
+  },
+  "messageTemplate": "${asset}: pressure ${pressure} bar outside 20-75 bar",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### 7.3 Combined: "spindle fast AND hot, OR vibration dangerous" (groups can nest)
+POST {{app}}/api/alert-rules
+Content-Type: application/json
+
+{
+  "name": "CNC spindle stress",
+  "channelName": "SN-CNC-001",
+  "assetName": "CNC_Mill_A",
+  "ruleType": "STRUCTURED",
+  "severity": "CRITICAL",
+  "conditionGroup": {
+    "logic": "OR",
+    "conditions": [
+      { "signalName": "vibration", "operator": "GT", "value": 7.5 }
+    ],
+    "groups": [
+      {
+        "logic": "AND",
+        "conditions": [
+          { "signalName": "spindle_speed", "operator": "GT", "value": 10000 },
+          { "signalName": "temperature", "operator": "GT", "value": 80.0 }
+        ]
+      }
+    ]
+  },
+  "messageTemplate": "${asset}: spindle=${spindle_speed} RPM, temp=${temperature} C, vibration=${vibration} mm/s",
+  "cooldownSeconds": 120,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### 7.4 Formula (MVEL): "motor draws more than 8 kW" (power from voltage x current)
+POST {{app}}/api/alert-rules
+Content-Type: application/json
+
+{
+  "name": "Motor overload",
+  "channelName": "SN-MTR-001",
+  "assetName": "Conveyor_Motor_1",
+  "ruleType": "MVEL",
+  "severity": "CRITICAL",
+  "mvelExpression": "(voltage * current) / 1000 > 8.0 && temperature > 70.0",
+  "messageTemplate": "${asset}: load ${voltage} V x ${current} A over 8 kW at ${temperature} C",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### 7.5 Before saving: check a condition and see the generated expression (nothing is saved)
+POST {{app}}/api/alert-rules/validate
+Content-Type: application/json
+
+{
+  "ruleType": "STRUCTURED",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [
+      { "signalName": "co2_ppm", "operator": "GT", "value": 1000 },
+      { "signalName": "humidity", "operator": "BETWEEN", "value": 60, "maxValue": 80 }
+    ]
+  }
+}
+
+### 7.6 Find the rule ids (set @ruleId above to the one you want)
+GET {{app}}/api/alert-rules?channelName=SN-PUMP-001
+
+### 7.7 "What if": test a rule against values you type in (no alert is created)
+POST {{app}}/api/alert-rules/{{ruleId}}/evaluate
+Content-Type: application/json
+
+{
+  "signals": { "temperature": 91.2, "pressure": 50.0 }
+}
+
+### 7.8 Tune a threshold (send the full rule). Add "expectedUpdatedAt" (from 7.6) so a save over
+###     someone else's change is refused with 409, see flow 8
+PUT {{app}}/api/alert-rules/{{ruleId}}
+Content-Type: application/json
+
+{
+  "name": "Pump overheating",
+  "description": "Pump temperature above 90 C",
+  "channelName": "SN-PUMP-001",
+  "assetName": "Cooling_Pump_Line_1",
+  "ruleType": "STRUCTURED",
+  "severity": "CRITICAL",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [
+      { "signalName": "temperature", "operator": "GT", "value": 90.0 }
+    ]
+  },
+  "messageTemplate": "${asset}: temperature ${temperature} C is above 90 C",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### 7.9 Mute a rule during maintenance, then turn it back on
+PATCH {{app}}/api/alert-rules/{{ruleId}}/disable
+
+###
+PATCH {{app}}/api/alert-rules/{{ruleId}}/enable
+
+### 7.10 Many rules at once: edit or drop a CSV file into the alert-rules/ folder
+###      (format: alert-rules/sample-rules.csv). Hand edits only go live with this reload (flow 8, part B).
+POST {{app}}/api/alert-rules/reload
+
+### 7.11 The alerts the rules raised (open ones first; filter with status=OPEN)
+GET {{app}}/api/alerts?channelName=SN-PUMP-001&page=0&size=20
+
+### 7.12 Operator acknowledges an alert (use an id from 7.11)
+PUT {{app}}/api/alerts/1/acknowledge
+Content-Type: application/json
+
+{
+  "acknowledgedBy": "operator-1",
+  "note": "Checking the cooling valve"
+}
+
+### 7.13 Close it by hand (autoResolve rules close on their own when values recover)
+PUT {{app}}/api/alerts/1/resolve
+
+### 7.14 Alert history over time (InfluxDB), for a chart
+GET {{app}}/api/alerts/timeseries?channel=SN-PUMP-001&range=-24h&limit=100
+
+### 7.15 Remove a rule
+DELETE {{app}}/api/alert-rules/{{ruleId}}
+
+
+### ============================================================
+### FLOW 8: Safe rule editing when several people use the UI
+### 1. The API is the only writer of the rule CSV files (alerts.rules.auto-reload-enabled: false).
+###    Hand edits to alert-rules/*.csv are ignored until an admin calls POST /api/alert-rules/reload.
+### 2. Stale saves are refused: a PUT that sends "expectedUpdatedAt" (the updatedAt the editor loaded)
+###    gets 409 ALERT_RULE_CONFLICT if someone else saved the rule in between. Nothing is overwritten.
+### After 8.1, put the returned id and updatedAt into the two variables below.
+### ============================================================
+
+@sharedRuleId = 1
+@loadedAt = 2026-12-07T08:00:00.123456Z
+
+
+### ------------------------------------------------------------
+### Part A: two people edit the same rule
+### ------------------------------------------------------------
+
+### 8.1 Create the rule (copy "id" and "updatedAt" from the response into @sharedRuleId / @loadedAt)
+POST {{app}}/api/alert-rules
+Content-Type: application/json
+
+{
+  "name": "Pump overheating (shared)",
+  "channelName": "SN-PUMP-001",
+  "assetName": "Cooling_Pump_Line_1",
+  "ruleType": "STRUCTURED",
+  "severity": "WARNING",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [ { "signalName": "temperature", "operator": "GT", "value": 85.0 } ]
+  },
+  "messageTemplate": "${asset}: temperature ${temperature} C",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true
+}
+
+### 8.2 Alice and Bob both open the rule in the UI: both see the same updatedAt (= @loadedAt)
+GET {{app}}/api/alert-rules/{{sharedRuleId}}
+
+### 8.3 Alice raises the threshold to 90 and saves -> 200, updatedAt changes
+PUT {{app}}/api/alert-rules/{{sharedRuleId}}
+Content-Type: application/json
+
+{
+  "name": "Pump overheating (shared)",
+  "channelName": "SN-PUMP-001",
+  "assetName": "Cooling_Pump_Line_1",
+  "ruleType": "STRUCTURED",
+  "severity": "WARNING",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [ { "signalName": "temperature", "operator": "GT", "value": 90.0 } ]
+  },
+  "messageTemplate": "${asset}: temperature ${temperature} C",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true,
+  "expectedUpdatedAt": "{{loadedAt}}"
+}
+
+### 8.4 Bob, still on his old screen (threshold 85), changes severity and saves
+###    -> 409 ALERT_RULE_CONFLICT "was changed by someone else"; Alice's 90 is kept
+PUT {{app}}/api/alert-rules/{{sharedRuleId}}
+Content-Type: application/json
+
+{
+  "name": "Pump overheating (shared)",
+  "channelName": "SN-PUMP-001",
+  "assetName": "Cooling_Pump_Line_1",
+  "ruleType": "STRUCTURED",
+  "severity": "CRITICAL",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [ { "signalName": "temperature", "operator": "GT", "value": 85.0 } ]
+  },
+  "messageTemplate": "${asset}: temperature ${temperature} C",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true,
+  "expectedUpdatedAt": "{{loadedAt}}"
+}
+
+### 8.5 Bob's UI reloads the rule: he now sees threshold 90 and the new updatedAt
+GET {{app}}/api/alert-rules/{{sharedRuleId}}
+
+### 8.6 Bob re-applies his change on top, sending the NEW updatedAt from 8.5 -> 200
+###    (replace the value below with the updatedAt from 8.5)
+PUT {{app}}/api/alert-rules/{{sharedRuleId}}
+Content-Type: application/json
+
+{
+  "name": "Pump overheating (shared)",
+  "channelName": "SN-PUMP-001",
+  "assetName": "Cooling_Pump_Line_1",
+  "ruleType": "STRUCTURED",
+  "severity": "CRITICAL",
+  "conditionGroup": {
+    "logic": "AND",
+    "conditions": [ { "signalName": "temperature", "operator": "GT", "value": 90.0 } ]
+  },
+  "messageTemplate": "${asset}: temperature ${temperature} C",
+  "cooldownSeconds": 60,
+  "autoResolve": true,
+  "enabled": true,
+  "expectedUpdatedAt": "paste-updatedAt-from-8.5"
+}
+
+
+### ------------------------------------------------------------
+### Part B: the CSV file is owned by the API
+### ------------------------------------------------------------
+
+### 8.7 Every saved change is already in the file: open alert-rules/alert-rules.csv and find the row.
+###    The rules the engine is using right now (count, files, parse errors):
+GET {{app}}/api/alert-rules/cache/status
+
+### 8.8 Now edit alert-rules/alert-rules.csv by hand (e.g. set enabled to false) and save.
+###    Wait 10 seconds and check again: nothing changed, the live rules stay as they were.
+GET {{app}}/api/alert-rules/{{sharedRuleId}}
+
+### 8.9 Admin accepts the hand edit on purpose -> the file is read again and goes live
+###    (check "errors" in the response: a broken row is reported and skipped)
+POST {{app}}/api/alert-rules/reload
+
+### 8.10 Confirm the hand edit is live
+GET {{app}}/api/alert-rules/{{sharedRuleId}}

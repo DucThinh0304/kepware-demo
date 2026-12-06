@@ -1,5 +1,7 @@
 package com.fpt.kepware.dto.alert;
 
+import java.time.Instant;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -42,7 +44,10 @@ public record AlertRuleRequest(
 
         Boolean autoResolve,
 
-        Boolean enabled
+        Boolean enabled,
+
+        // PUT only: the updatedAt the editor loaded; if the rule changed since, the save is refused (409)
+        Instant expectedUpdatedAt
 ) {
     public RuleType resolvedRuleType() {
         if (ruleType != null) {
