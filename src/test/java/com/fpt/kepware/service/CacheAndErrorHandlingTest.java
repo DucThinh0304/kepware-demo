@@ -144,5 +144,26 @@ class CacheAndErrorHandlingTest {
 
         assertThat(res2.getHeader(CorrelationIdFilter.CORRELATION_ID_HEADER)).isNotBlank();
         assertThat(MDC.get(CorrelationIdFilter.MDC_CORRELATION_ID)).isNull();
+
+        // 3. Malicious / malformed headers (log forging, ANSI escapes, spaces, oversized) are replaced with a fresh UUID
+        String[] unsafeIds = {
+                "abc\r\n2026-12-06 INFO forged",
+                "abc\nINFO forged",
+                "\u001b[31mred",
+                "id with spaces",
+                "a".repeat(65)
+        };
+        for (String unsafe : unsafeIds) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/channels");
+            req.addHeader(CorrelationIdFilter.CORRELATION_ID_HEADER, unsafe);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+
+            String echoed = res.getHeader(CorrelationIdFilter.CORRELATION_ID_HEADER);
+            assertThat(echoed)
+                    .isNotEqualTo(unsafe)
+                    .matches("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+            assertThat(MDC.get(CorrelationIdFilter.MDC_CORRELATION_ID)).isNull();
+        }
     }
 }

@@ -2,6 +2,7 @@ package com.fpt.kepware.config;
 
 import java.io.IOException;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -29,6 +30,8 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     public static final String MDC_HTTP_METHOD = "httpMethod";
     public static final String MDC_HTTP_PATH = "httpPath";
 
+    private static final Pattern SAFE_CORRELATION_ID = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+
     private static final Logger log = LoggerFactory.getLogger(CorrelationIdFilter.class);
 
     @Override
@@ -36,10 +39,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
-        String incoming = request.getHeader(CORRELATION_ID_HEADER);
-        String correlationId = (incoming != null && !incoming.isBlank())
-                ? incoming.trim()
-                : UUID.randomUUID().toString();
+        String correlationId = resolveCorrelationId(request.getHeader(CORRELATION_ID_HEADER));
 
         long startNs = System.nanoTime();
         MDC.put(MDC_CORRELATION_ID, correlationId);
@@ -62,5 +62,15 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
             MDC.remove(MDC_HTTP_METHOD);
             MDC.remove(MDC_HTTP_PATH);
         }
+    }
+
+    static String resolveCorrelationId(String incoming) {
+        if (incoming != null) {
+            String trimmed = incoming.trim();
+            if (SAFE_CORRELATION_ID.matcher(trimmed).matches()) {
+                return trimmed;
+            }
+        }
+        return UUID.randomUUID().toString();
     }
 }

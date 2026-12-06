@@ -1,0 +1,5 @@
+device_type,serial_number,device_name,monitors,device_address,publish_mode
+Pump,SN-PUMP-001,Cooling Pump Line 1,"temperature;pressure;flow_rate",,CYCLE
+CNC_Machine,SN-CNC-001,CNC Mill A,"temperature;spindle_speed;vibration;load_percent",,CYCLE
+Motor,SN-MTR-001,Conveyor Motor 1,ALL,,ON_CHANGE
+Environmental_Sensor,SN-ENV-001,Cleanroom Sensor North,"temperature;humidity;co2_ppm",,ON_CHANGE

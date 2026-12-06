@@ -16,6 +16,8 @@ import com.fpt.kepware.config.InfluxDbProperties;
 import com.fpt.kepware.config.TelemetryProperties;
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
+import com.fpt.kepware.service.onboarding.DeviceRegistryCache;
+import com.fpt.kepware.service.onboarding.DeviceRegistryCache.RegisteredDeviceMeta;
 import com.influxdb.v3.client.Point;
 import com.influxdb.v3.client.write.WritePrecision;
 
@@ -155,6 +157,65 @@ class TelemetryPipelineTest {
                 null, "Device1", null, null, start, stop, 10, false))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("stop");
+    }
+
+    @Test
+    void onboardedDeviceOverridesGlobalExpectedTagsAndEnrichesInfluxPointWithBusinessMetadata() {
+        List<RegisteredDeviceMeta> recordedMetas = new ArrayList<>();
+        InfluxDbProperties disabledInfluxProps = new InfluxDbProperties(
+                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry");
+        InfluxDbTelemetryService metaRecordingInflux = new InfluxDbTelemetryService(disabledInfluxProps) {
+            @Override
+            public void writeSnapshot(
+                    DeviceKey deviceKey,
+                    PublishMode mode,
+                    Map<String, Object> tagValues,
+                    long timestampMs,
+                    RegisteredDeviceMeta meta) {
+                written.add(new WrittenPoint(deviceKey, mode, new LinkedHashMap<>(tagValues), timestampMs));
+                recordedMetas.add(meta);
+            }
+        };
+
+        DeviceRegistryCache registryCache = new DeviceRegistryCache(null);
+        DeviceKey pumpKey = new DeviceKey("SN-PUMP-042", "Cooling_Pump");
+        RegisteredDeviceMeta pumpMeta = new RegisteredDeviceMeta("SN-PUMP-042", "Pump", "Cooling Pump", 2);
+        registryCache.register(pumpKey, pumpMeta);
+
+        TelemetryProcessingService onboardedProcessor = new TelemetryProcessingService(
+                parser, new DeviceSnapshotCache(), metaRecordingInflux,
+                new TelemetryProperties(10, true), null, registryCache);
+
+        // Even though global expectedTagsPerDevice=10, this onboarded pump only monitors 2 metrics -> writes immediately!
+        String twoTagPayload = """
+                {
+                  "timestamp": 1700000010000,
+                  "values": [
+                    {"id": "SN-PUMP-042.Cooling_Pump.Monitored.temperature", "v": 68.5, "q": true, "t": 1700000010000},
+                    {"id": "SN-PUMP-042.Cooling_Pump.Monitored.pressure", "v": 41.2, "q": true, "t": 1700000010000}
+                  ]
+                }
+                """;
+        onboardedProcessor.processMessage("kepware/cycle", PublishMode.CYCLE, twoTagPayload);
+
+        assertThat(written).hasSize(1);
+        assertThat(recordedMetas).containsExactly(pumpMeta);
+        assertThat(onboardedProcessor.getSnapshots().getFirst().complete()).isTrue();
+        assertThat(onboardedProcessor.getSnapshots().getFirst().expectedTags()).isEqualTo(2);
+
+        // Line protocol includes serial_number, device_type, device_name tags
+        Point point = recordingInflux.buildPoint(
+                pumpKey, PublishMode.CYCLE, Map.of("temperature", 68.5, "pressure", 41.2), 1700000010000L, pumpMeta);
+        String line = point.toLineProtocol();
+        assertThat(line).contains("serial_number=SN-PUMP-042");
+        assertThat(line).contains("device_type=Pump");
+        assertThat(line).contains("device_name=Cooling\\ Pump");
+
+        // SQL builder supports serialNumber and deviceType business filters
+        String businessSql = recordingInflux.buildQuerySql(
+                null, null, "SN-PUMP-042", "Pump", null, "-15m", null, null, 20, true);
+        assertThat(businessSql).contains("serial_number = 'SN-PUMP-042'");
+        assertThat(businessSql).contains("device_type = 'Pump'");
     }
 
     @Test

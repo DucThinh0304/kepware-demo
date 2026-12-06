@@ -529,3 +529,161 @@ time,channel,device,publish_mode,Tag01_Temperature,Tag02_Pressure
 2026-12-01T10:00:02Z,DemoChannel,Device1,CYCLE,85.5,40.0
 2026-12-01T10:00:04Z,DemoChannel,Device1,CYCLE,90.0,20.0
 ------KepwareBoundary--
+
+
+### ============================================================
+### Zero-Config Device Onboarding (CSV & JSON, 1:1 Channel = Serial Number)
+### ============================================================
+
+### List all available device type templates (built-in + custom overrides)
+GET http://localhost:8080/api/onboarding/templates
+Accept: application/json
+
+### Create or update a custom device type template
+PUT http://localhost:8080/api/onboarding/templates/Boiler
+Content-Type: application/json
+Accept: application/json
+
+{
+  "deviceType": "Boiler",
+  "description": "Industrial steam boiler profile",
+  "driver": "Simulator",
+  "deviceModel": 0,
+  "requiresDeviceAddress": false,
+  "defaultTagGroup": "Monitored",
+  "defaultPublishMode": "CYCLE",
+  "defaultScanRateMs": 1000,
+  "metrics": {
+    "steam_pressure": {
+      "tagName": "steam_pressure",
+      "address": "SINE(60,5,25,1,0)",
+      "dataType": 8,
+      "readWriteAccess": 1,
+      "scanRateMs": 1000,
+      "deadbandPercent": 0.5,
+      "unit": "bar",
+      "description": "Boiler steam drum pressure"
+    },
+    "water_temp": {
+      "tagName": "water_temp",
+      "address": "RAMP(100,80,180,1.0)",
+      "dataType": 8,
+      "readWriteAccess": 1,
+      "scanRateMs": 1000,
+      "deadbandPercent": 0.5,
+      "unit": "C",
+      "description": "Feedwater temperature"
+    }
+  }
+}
+
+### Single-device JSON onboarding (dry-run preview — no Kepware/DB mutations)
+POST http://localhost:8080/api/onboarding/devices?dryRun=true
+Content-Type: application/json
+Accept: application/json
+
+{
+  "deviceType": "Pump",
+  "serialNumber": "SN-PUMP-001",
+  "deviceName": "Cooling Pump Line 1",
+  "monitors": ["temperature", "pressure", "flow_rate"],
+  "publishMode": "CYCLE"
+}
+
+### Single-device JSON onboarding (live provision / idempotent upsert)
+POST http://localhost:8080/api/onboarding/devices
+Content-Type: application/json
+Accept: application/json
+
+{
+  "deviceType": "Pump",
+  "serialNumber": "SN-PUMP-001",
+  "deviceName": "Cooling Pump Line 1",
+  "monitors": ["temperature", "pressure", "flow_rate"],
+  "publishMode": "CYCLE"
+}
+
+### Batch JSON onboarding (multiple devices in one request; optional ?dryRun=true)
+POST http://localhost:8080/api/onboarding/import
+Content-Type: application/json
+Accept: application/json
+
+{
+  "devices": [
+    {
+      "deviceType": "Pump",
+      "serialNumber": "SN-PUMP-001",
+      "deviceName": "Cooling Pump Line 1",
+      "monitors": ["temperature", "pressure", "flow_rate"],
+      "publishMode": "CYCLE"
+    },
+    {
+      "deviceType": "CNC_Machine",
+      "serialNumber": "SN-CNC-042",
+      "deviceName": "CNC Mill Bay 2",
+      "monitors": ["spindle_speed", "temperature", "vibration"],
+      "publishMode": "ON_CHANGE"
+    }
+  ]
+}
+
+### Dry-run preview CSV device onboarding (validates & plans without mutating Kepware or DB)
+POST http://localhost:8080/api/onboarding/import?dryRun=true
+Content-Type: multipart/form-data; boundary=----KepwareOnboardingBoundary
+Accept: application/json
+
+------KepwareOnboardingBoundary
+Content-Disposition: form-data; name="file"; filename="sample-devices.csv"
+Content-Type: text/csv
+
+< ./sample-devices.csv
+------KepwareOnboardingBoundary--
+
+### Live import & provision devices from sample-devices.csv (1 channel per serial_number, idempotent upsert)
+POST http://localhost:8080/api/onboarding/import
+Content-Type: multipart/form-data; boundary=----KepwareOnboardingBoundary
+Accept: application/json
+
+------KepwareOnboardingBoundary
+Content-Disposition: form-data; name="file"; filename="sample-devices.csv"
+Content-Type: text/csv
+
+< ./sample-devices.csv
+------KepwareOnboardingBoundary--
+
+### Inline CSV upsert example (add a new monitor 'vibration' to SN-PUMP-001 without duplicating channel/device)
+POST http://localhost:8080/api/onboarding/import
+Content-Type: multipart/form-data; boundary=----KepwareOnboardingBoundary
+Accept: application/json
+
+------KepwareOnboardingBoundary
+Content-Disposition: form-data; name="file"; filename="update-pump.csv"
+Content-Type: text/csv
+
+device_type,serial_number,device_name,monitors,device_address,publish_mode
+Pump,SN-PUMP-001,Cooling Pump Line 1,"temperature;pressure;flow_rate;vibration",,CYCLE
+------KepwareOnboardingBoundary--
+
+### List all onboarded devices (optional filters: deviceType, search)
+GET http://localhost:8080/api/onboarding/devices
+Accept: application/json
+
+### Filter onboarded devices by deviceType or search keyword
+GET http://localhost:8080/api/onboarding/devices?deviceType=Pump&search=SN-PUMP
+Accept: application/json
+
+### Get a single onboarded device and its monitored metrics by serial number
+GET http://localhost:8080/api/onboarding/devices/SN-PUMP-001
+Accept: application/json
+
+### Query InfluxDB 3 telemetry directly by device serial number (no channel/device needed)
+GET http://localhost:8080/api/onboarding/devices/SN-PUMP-001/telemetry?range=-15m&limit=50
+Accept: application/json
+
+### Export InfluxDB 3 telemetry to CSV directly by device serial number
+GET http://localhost:8080/api/onboarding/devices/SN-PUMP-001/export/csv?range=-1h&limit=10000
+Accept: text/csv
+
+### Query InfluxDB 3 telemetry across devices filtered by business serialNumber or deviceType
+GET http://localhost:8080/api/telemetry/query?deviceType=Pump&range=-15m&limit=50
+Accept: application/json

@@ -1,0 +1,394 @@
+[
+  {
+    "deviceType": "Pump",
+    "description": "Industrial centrifugal or hydraulic pump (Simulator profile)",
+    "driver": "Simulator",
+    "deviceModel": 0,
+    "requiresDeviceAddress": false,
+    "defaultTagGroup": "Monitored",
+    "defaultPublishMode": "CYCLE",
+    "defaultScanRateMs": 1000,
+    "metrics": {
+      "temperature": {
+        "tagName": "temperature",
+        "address": "RAMP(100,20,95,1.5)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "C",
+        "description": "Pump housing temperature"
+      },
+      "pressure": {
+        "tagName": "pressure",
+        "address": "SINE(60,10,80,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "bar",
+        "description": "Discharge line pressure"
+      },
+      "flow_rate": {
+        "tagName": "flow_rate",
+        "address": "RANDOM(100,50,250)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 1.0,
+        "unit": "L/min",
+        "description": "Fluid flow rate"
+      },
+      "vibration": {
+        "tagName": "vibration",
+        "address": "SINE(30,0.5,9.5,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.2,
+        "unit": "mm/s",
+        "description": "Bearing vibration RMS"
+      },
+      "motor_current": {
+        "tagName": "motor_current",
+        "address": "RAMP(80,5,35,0.5)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "A",
+        "description": "Pump motor current draw"
+      },
+      "running_status": {
+        "tagName": "running_status",
+        "address": "B0001",
+        "dataType": 1,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.0,
+        "unit": "bool",
+        "description": "Pump running state"
+      }
+    }
+  },
+  {
+    "deviceType": "CNC_Machine",
+    "description": "CNC machining center (Simulator profile)",
+    "driver": "Simulator",
+    "deviceModel": 0,
+    "requiresDeviceAddress": false,
+    "defaultTagGroup": "Monitored",
+    "defaultPublishMode": "CYCLE",
+    "defaultScanRateMs": 1000,
+    "metrics": {
+      "temperature": {
+        "tagName": "temperature",
+        "address": "RAMP(120,25,90,1.0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "C",
+        "description": "Spindle temperature"
+      },
+      "spindle_speed": {
+        "tagName": "spindle_speed",
+        "address": "SINE(50,1000,12000,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 1.0,
+        "unit": "RPM",
+        "description": "Spindle rotational speed"
+      },
+      "vibration": {
+        "tagName": "vibration",
+        "address": "SINE(25,0.2,8.0,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.2,
+        "unit": "mm/s",
+        "description": "Toolhead vibration"
+      },
+      "feed_rate": {
+        "tagName": "feed_rate",
+        "address": "RANDOM(100,100,1500)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 1.0,
+        "unit": "mm/min",
+        "description": "Axis feed rate"
+      },
+      "load_percent": {
+        "tagName": "load_percent",
+        "address": "RAMP(60,15,98,1.5)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "%",
+        "description": "Spindle load percentage"
+      },
+      "alarm_active": {
+        "tagName": "alarm_active",
+        "address": "B0002",
+        "dataType": 1,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.0,
+        "unit": "bool",
+        "description": "Machine alarm flag"
+      }
+    }
+  },
+  {
+    "deviceType": "Motor",
+    "description": "AC induction or servo motor (Simulator profile)",
+    "driver": "Simulator",
+    "deviceModel": 0,
+    "requiresDeviceAddress": false,
+    "defaultTagGroup": "Monitored",
+    "defaultPublishMode": "CYCLE",
+    "defaultScanRateMs": 1000,
+    "metrics": {
+      "temperature": {
+        "tagName": "temperature",
+        "address": "RAMP(100,30,105,1.2)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "C",
+        "description": "Winding temperature"
+      },
+      "rpm": {
+        "tagName": "rpm",
+        "address": "SINE(40,800,3000,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 1.0,
+        "unit": "RPM",
+        "description": "Shaft speed"
+      },
+      "current": {
+        "tagName": "current",
+        "address": "SINE(45,4,40,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "A",
+        "description": "Phase current"
+      },
+      "voltage": {
+        "tagName": "voltage",
+        "address": "SINE(60,215,245,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "V",
+        "description": "Line voltage"
+      },
+      "vibration": {
+        "tagName": "vibration",
+        "address": "RANDOM(100,0.3,9.0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.2,
+        "unit": "mm/s",
+        "description": "Motor vibration"
+      },
+      "power_kw": {
+        "tagName": "power_kw",
+        "address": "RAMP(80,1.0,15.0,0.3)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "kW",
+        "description": "Active power consumption"
+      }
+    }
+  },
+  {
+    "deviceType": "Power_Meter",
+    "description": "Three-phase electrical power analyzer (Simulator profile)",
+    "driver": "Simulator",
+    "deviceModel": 0,
+    "requiresDeviceAddress": false,
+    "defaultTagGroup": "Monitored",
+    "defaultPublishMode": "CYCLE",
+    "defaultScanRateMs": 1000,
+    "metrics": {
+      "voltage": {
+        "tagName": "voltage",
+        "address": "SINE(60,220,240,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "V",
+        "description": "Line-to-neutral voltage"
+      },
+      "current": {
+        "tagName": "current",
+        "address": "RAMP(90,10,60,1.0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "A",
+        "description": "Load current"
+      },
+      "active_power": {
+        "tagName": "active_power",
+        "address": "SINE(60,2000,12000,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 1.0,
+        "unit": "W",
+        "description": "Active power"
+      },
+      "power_factor": {
+        "tagName": "power_factor",
+        "address": "SINE(50,0.75,0.99,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.1,
+        "unit": "PF",
+        "description": "Power factor"
+      },
+      "frequency": {
+        "tagName": "frequency",
+        "address": "SINE(40,49.8,50.2,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.1,
+        "unit": "Hz",
+        "description": "Grid frequency"
+      },
+      "energy_kwh": {
+        "tagName": "energy_kwh",
+        "address": "RAMP(1000,0,5000,1.0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "kWh",
+        "description": "Cumulative energy"
+      }
+    }
+  },
+  {
+    "deviceType": "Environmental_Sensor",
+    "description": "Ambient factory-floor environmental sensor (Simulator profile)",
+    "driver": "Simulator",
+    "deviceModel": 0,
+    "requiresDeviceAddress": false,
+    "defaultTagGroup": "Monitored",
+    "defaultPublishMode": "ON_CHANGE",
+    "defaultScanRateMs": 2000,
+    "metrics": {
+      "temperature": {
+        "tagName": "temperature",
+        "address": "SINE(120,18,35,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 2000,
+        "deadbandPercent": 0.5,
+        "unit": "C",
+        "description": "Ambient temperature"
+      },
+      "humidity": {
+        "tagName": "humidity",
+        "address": "SINE(120,30,80,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 2000,
+        "deadbandPercent": 1.0,
+        "unit": "%RH",
+        "description": "Relative humidity"
+      },
+      "co2_ppm": {
+        "tagName": "co2_ppm",
+        "address": "RANDOM(100,400,1200)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 2000,
+        "deadbandPercent": 1.0,
+        "unit": "ppm",
+        "description": "CO2 concentration"
+      },
+      "pressure": {
+        "tagName": "pressure",
+        "address": "SINE(180,990,1025,1,0)",
+        "dataType": 8,
+        "readWriteAccess": 1,
+        "scanRateMs": 2000,
+        "deadbandPercent": 0.2,
+        "unit": "hPa",
+        "description": "Barometric pressure"
+      }
+    }
+  },
+  {
+    "deviceType": "Modbus_Pump",
+    "description": "Modbus TCP/IP Ethernet pump controller (requires CSV device_address, e.g. <192.168.1.10>.1)",
+    "driver": "Modbus TCP/IP Ethernet",
+    "deviceModel": 0,
+    "requiresDeviceAddress": true,
+    "defaultTagGroup": "Monitored",
+    "defaultPublishMode": "CYCLE",
+    "defaultScanRateMs": 1000,
+    "metrics": {
+      "temperature": {
+        "tagName": "temperature",
+        "address": "40001",
+        "dataType": 8,
+        "readWriteAccess": 0,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "C",
+        "description": "Holding register 40001 temperature"
+      },
+      "pressure": {
+        "tagName": "pressure",
+        "address": "40003",
+        "dataType": 8,
+        "readWriteAccess": 0,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.5,
+        "unit": "bar",
+        "description": "Holding register 40003 pressure"
+      },
+      "flow_rate": {
+        "tagName": "flow_rate",
+        "address": "40005",
+        "dataType": 8,
+        "readWriteAccess": 0,
+        "scanRateMs": 1000,
+        "deadbandPercent": 1.0,
+        "unit": "L/min",
+        "description": "Holding register 40005 flow rate"
+      },
+      "vibration": {
+        "tagName": "vibration",
+        "address": "40007",
+        "dataType": 8,
+        "readWriteAccess": 0,
+        "scanRateMs": 1000,
+        "deadbandPercent": 0.2,
+        "unit": "mm/s",
+        "description": "Holding register 40007 vibration"
+      }
+    }
+  }
+]

@@ -11,12 +11,12 @@ import java.util.List;
  * Shared RFC 4180 CSV parser and writer supporting quoted fields, embedded commas/newlines,
  * escaped double-quotes, and UTF-8 BOM stripping.
  */
-final class CsvCodec {
+public final class CsvCodec {
 
     private CsvCodec() {
     }
 
-    static String stripBom(String headerCell) {
+    public static String stripBom(String headerCell) {
         if (headerCell == null) {
             return "";
         }
@@ -26,7 +26,7 @@ final class CsvCodec {
     /**
      * RFC 4180 compliant CSV parser supporting quoted fields, embedded commas/newlines, and escaped quotes.
      */
-    static List<List<String>> parseCsvRecords(Reader inputReader) throws IOException {
+    public static List<List<String>> parseCsvRecords(Reader inputReader) throws IOException {
         Reader reader = inputReader.markSupported() ? inputReader : new BufferedReader(inputReader);
         List<List<String>> records = new ArrayList<>();
         List<String> currentRow = new ArrayList<>();
@@ -111,7 +111,7 @@ final class CsvCodec {
         return records;
     }
 
-    static boolean isBlankRow(List<String> cells) {
+    public static boolean isBlankRow(List<String> cells) {
         if (cells.isEmpty()) {
             return true;
         }
@@ -123,7 +123,7 @@ final class CsvCodec {
         return true;
     }
 
-    static void writeCsvRow(List<String> cells, Writer writer) throws IOException {
+    public static void writeCsvRow(List<String> cells, Writer writer) throws IOException {
         for (int i = 0; i < cells.size(); i++) {
             if (i > 0) {
                 writer.write(',');
@@ -133,7 +133,7 @@ final class CsvCodec {
         writer.write("\r\n");
     }
 
-    static String escapeCsvCell(String raw) {
+    public static String escapeCsvCell(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }

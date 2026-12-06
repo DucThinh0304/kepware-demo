@@ -79,7 +79,17 @@ class MvelRuleEngineTest {
                 "while (true) { 1 == 1 }",
                 "for (int i = 0; i < 10; i++) { true }",
                 "Tag01_Temperature = 100",
-                "Tag01_Temperature > 10; Tag02_Pressure > 20"
+                "Tag01_Temperature > 10; Tag02_Pressure > 20",
+                "\"\".class.getClassLoader().loadClass(\"java.lang.Runtime\")",
+                "''.class.declaredMethods",
+                "signals.class",
+                "java/*bypass*/.lang.Runtime",
+                "Tag01_Temperature > 10 // trailing comment",
+                "Status.matches('(a+)+$')",
+                "with (signals) { true }",
+                "unknownFunc(1, 2)",
+                "signals[Tag01_Temperature]",
+                "Status.substring(0, 1)"
         };
 
         for (String expr : unsafeExpressions) {
@@ -89,6 +99,19 @@ class MvelRuleEngineTest {
                     .extracting(e -> ((AlertRuleException) e).getErrorCode())
                     .isEqualTo("UNSAFE_MVEL_EXPRESSION");
         }
+    }
+
+    @Test
+    void supportsWhitelistedStringMethodsTernaryAndCoalesceSafely() {
+        CompiledRule strRule = engine.compile(
+                "Status.trim().toLowerCase().startsWith('fault') && Status.length() > 5");
+        assertThat(engine.evaluate(strRule, Map.of("Status", "  FAULT_MOTOR  "), Map.of(), Map.of())).isTrue();
+        assertThat(engine.evaluate(strRule, Map.of("Status", "OK"), Map.of(), Map.of())).isFalse();
+
+        CompiledRule coalesceRule = engine.compile(
+                "coalesce(MissingTag, -5) < 0 and (Temp > 50 ? true : false)");
+        assertThat(engine.evaluate(coalesceRule, Map.of("Temp", 60.0), Map.of(), Map.of())).isTrue();
+        assertThat(engine.evaluate(coalesceRule, Map.of("Temp", 20.0), Map.of(), Map.of())).isFalse();
     }
 
     @Test

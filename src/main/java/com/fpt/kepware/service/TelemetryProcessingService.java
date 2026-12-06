@@ -12,6 +12,8 @@ import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 import com.fpt.kepware.service.KepwarePayloadParser.ParsedPayload;
 import com.fpt.kepware.service.KepwarePayloadParser.TagReading;
 import com.fpt.kepware.service.alert.AlertEvaluationService;
+import com.fpt.kepware.service.onboarding.DeviceRegistryCache;
+import com.fpt.kepware.service.onboarding.DeviceRegistryCache.RegisteredDeviceMeta;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -33,6 +35,7 @@ public class TelemetryProcessingService {
     private final InfluxDbTelemetryService influxDb;
     private final TelemetryProperties props;
     private final AlertEvaluationService alertEvaluationService;
+    private final DeviceRegistryCache deviceRegistryCache;
 
     private final AtomicLong messagesReceived = new AtomicLong();
     private final AtomicLong skippedIncomplete = new AtomicLong();
@@ -42,7 +45,16 @@ public class TelemetryProcessingService {
             DeviceSnapshotCache snapshotCache,
             InfluxDbTelemetryService influxDb,
             TelemetryProperties props) {
-        this(parser, snapshotCache, influxDb, props, null);
+        this(parser, snapshotCache, influxDb, props, null, null);
+    }
+
+    public TelemetryProcessingService(
+            KepwarePayloadParser parser,
+            DeviceSnapshotCache snapshotCache,
+            InfluxDbTelemetryService influxDb,
+            TelemetryProperties props,
+            @Nullable AlertEvaluationService alertEvaluationService) {
+        this(parser, snapshotCache, influxDb, props, alertEvaluationService, null);
     }
 
     @Autowired
@@ -51,12 +63,14 @@ public class TelemetryProcessingService {
             DeviceSnapshotCache snapshotCache,
             InfluxDbTelemetryService influxDb,
             TelemetryProperties props,
-            @Nullable AlertEvaluationService alertEvaluationService) {
+            @Nullable AlertEvaluationService alertEvaluationService,
+            @Nullable DeviceRegistryCache deviceRegistryCache) {
         this.parser = parser;
         this.snapshotCache = snapshotCache;
         this.influxDb = influxDb;
         this.props = props;
         this.alertEvaluationService = alertEvaluationService;
+        this.deviceRegistryCache = deviceRegistryCache;
     }
 
     public void processMessage(String topic, PublishMode mode, String rawPayload) {
@@ -81,18 +95,28 @@ public class TelemetryProcessingService {
             MergeResult transition =
                     snapshotCache.mergeAndGetTransition(deviceKey, incoming, parsed.batchTimestampMs());
             Map<String, Object> fullSnapshot = transition.currentTags();
+            RegisteredDeviceMeta registeredMeta = deviceRegistryCache != null
+                    ? deviceRegistryCache.findByDeviceKey(deviceKey).orElse(null)
+                    : null;
+            int expectedTags = registeredMeta != null
+                    ? registeredMeta.expectedTagCount()
+                    : props.expectedTagsPerDevice();
 
-            if (props.requireCompleteSnapshot() && fullSnapshot.size() < props.expectedTagsPerDevice()) {
+            if (props.requireCompleteSnapshot() && fullSnapshot.size() < expectedTags) {
                 skippedIncomplete.incrementAndGet();
                 log.info("Buffering snapshot for {} (mode={}, arrived={}, cached={}/{})",
                         deviceKey.fullName(), mode, incoming.size(),
-                        fullSnapshot.size(), props.expectedTagsPerDevice());
+                        fullSnapshot.size(), expectedTags);
                 continue;
             }
 
             log.debug("Writing snapshot for {} (mode={}, arrived={}, totalFields={})",
                     deviceKey.fullName(), mode, incoming.size(), fullSnapshot.size());
-            influxDb.writeSnapshot(deviceKey, mode, fullSnapshot, parsed.batchTimestampMs());
+            if (registeredMeta != null) {
+                influxDb.writeSnapshot(deviceKey, mode, fullSnapshot, parsed.batchTimestampMs(), registeredMeta);
+            } else {
+                influxDb.writeSnapshot(deviceKey, mode, fullSnapshot, parsed.batchTimestampMs());
+            }
 
             if (alertEvaluationService != null) {
                 try {
@@ -106,7 +130,11 @@ public class TelemetryProcessingService {
     }
 
     public List<DeviceSnapshotResponse> getSnapshots() {
-        return snapshotCache.getAllSnapshots(props.expectedTagsPerDevice());
+        return snapshotCache.getAllSnapshots(key -> deviceRegistryCache != null
+                ? deviceRegistryCache.findByDeviceKey(key)
+                        .map(RegisteredDeviceMeta::expectedTagCount)
+                        .orElse(props.expectedTagsPerDevice())
+                : props.expectedTagsPerDevice());
     }
 
     public void clearSnapshots() {

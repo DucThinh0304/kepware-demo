@@ -80,6 +80,19 @@ alerts:
     influxdb-alerts-enabled: true
     influxdb-table: "asset_alerts"
 
+onboarding:
+  templates-directory: "${DEVICE_TEMPLATES_DIR:./device-templates}"
+  allow-simulator-fallback: "${ONBOARDING_ALLOW_SIMULATOR_FALLBACK:true}"
+  default-tag-group: "Monitored"
+  default-publish-mode: CYCLE
+  default-publish-rate-ms: 1000
+  default-scan-rate-ms: 1000
+  kepware-mqtt-broker-url: "${KEPWARE_MQTT_BROKER_URL:${MQTT_BROKER_URL:tcp://127.0.0.1:1883}}"
+  cycle-mqtt-agent-name: "AutoMqttCycle"
+  cycle-topic: "kepware/cycle"
+  on-change-mqtt-agent-name: "AutoMqttOnChange"
+  on-change-topic: "kepware/onchange"
+
 logging:
   pattern:
     console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p [%X{correlationId:--}] %logger{36} : %m %kvp%n"

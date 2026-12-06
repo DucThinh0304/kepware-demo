@@ -17,10 +17,13 @@ import java.util.stream.Stream;
 import com.fpt.kepware.config.InfluxDbProperties;
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
+import com.fpt.kepware.service.onboarding.DeviceRegistryCache.RegisteredDeviceMeta;
 import com.influxdb.v3.client.InfluxDBClient;
 import com.influxdb.v3.client.Point;
 
 import jakarta.annotation.PreDestroy;
+
+import org.jspecify.annotations.Nullable;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +39,7 @@ public class InfluxDbTelemetryService {
     private static final Logger log = LoggerFactory.getLogger(InfluxDbTelemetryService.class);
     private static final Pattern SAFE_RANGE = Pattern.compile("^-(\\d+)([smhdw])$");
     private static final Pattern SAFE_IDENTIFIER = Pattern.compile("^[A-Za-z0-9_.-]+$");
+    private static final Pattern SAFE_TAG_VALUE = Pattern.compile("^[A-Za-z0-9_. -]+$");
     private static final BigInteger NANOS_PER_SECOND = BigInteger.valueOf(1_000_000_000L);
     private static final int MAX_RECENT_LIMIT = 500;
     private static final int MAX_EXPORT_LIMIT = 100_000;
@@ -65,10 +69,19 @@ public class InfluxDbTelemetryService {
     }
 
     public void writeSnapshot(DeviceKey deviceKey, PublishMode mode, Map<String, Object> tagValues, long timestampMs) {
+        writeSnapshot(deviceKey, mode, tagValues, timestampMs, null);
+    }
+
+    public void writeSnapshot(
+            DeviceKey deviceKey,
+            PublishMode mode,
+            Map<String, Object> tagValues,
+            long timestampMs,
+            @Nullable RegisteredDeviceMeta deviceMeta) {
         if (client == null) {
             return;
         }
-        Point point = buildPoint(deviceKey, mode, tagValues, timestampMs);
+        Point point = buildPoint(deviceKey, mode, tagValues, timestampMs, deviceMeta);
         try {
             client.writePoint(point);
             if (mode == PublishMode.CYCLE) {
@@ -86,11 +99,32 @@ public class InfluxDbTelemetryService {
     }
 
     Point buildPoint(DeviceKey deviceKey, PublishMode mode, Map<String, Object> tagValues, long timestampMs) {
+        return buildPoint(deviceKey, mode, tagValues, timestampMs, null);
+    }
+
+    Point buildPoint(
+            DeviceKey deviceKey,
+            PublishMode mode,
+            Map<String, Object> tagValues,
+            long timestampMs,
+            @Nullable RegisteredDeviceMeta deviceMeta) {
         Point point = Point.measurement(props.table())
                 .setTag("channel", deviceKey.channel())
                 .setTag("device", deviceKey.device())
                 .setTag("publish_mode", mode.name())
                 .setTimestamp(Instant.ofEpochMilli(timestampMs));
+
+        if (deviceMeta != null) {
+            if (deviceMeta.serialNumber() != null && !deviceMeta.serialNumber().isBlank()) {
+                point.setTag("serial_number", deviceMeta.serialNumber());
+            }
+            if (deviceMeta.deviceType() != null && !deviceMeta.deviceType().isBlank()) {
+                point.setTag("device_type", deviceMeta.deviceType());
+            }
+            if (deviceMeta.deviceName() != null && !deviceMeta.deviceName().isBlank()) {
+                point.setTag("device_name", deviceMeta.deviceName());
+            }
+        }
 
         for (Map.Entry<String, Object> entry : tagValues.entrySet()) {
             String field = entry.getKey();
@@ -112,8 +146,21 @@ public class InfluxDbTelemetryService {
      */
     public List<Map<String, Object>> queryRecent(
             String channel, String device, PublishMode mode, String range, Instant start, Instant stop, int limit) {
+        return queryRecent(channel, device, null, null, mode, range, start, stop, limit);
+    }
+
+    public List<Map<String, Object>> queryRecent(
+            String channel,
+            String device,
+            String serialNumber,
+            String deviceType,
+            PublishMode mode,
+            String range,
+            Instant start,
+            Instant stop,
+            int limit) {
         int effectiveLimit = Math.max(1, Math.min(limit, MAX_RECENT_LIMIT));
-        String sql = buildQuerySql(channel, device, mode, range, start, stop, effectiveLimit, true);
+        String sql = buildQuerySql(channel, device, serialNumber, deviceType, mode, range, start, stop, effectiveLimit, true);
         return executeSqlQuery(sql);
     }
 
@@ -122,14 +169,41 @@ public class InfluxDbTelemetryService {
      */
     public List<Map<String, Object>> queryForExport(
             String channel, String device, PublishMode mode, String range, Instant start, Instant stop, int limit) {
+        return queryForExport(channel, device, null, null, mode, range, start, stop, limit);
+    }
+
+    public List<Map<String, Object>> queryForExport(
+            String channel,
+            String device,
+            String serialNumber,
+            String deviceType,
+            PublishMode mode,
+            String range,
+            Instant start,
+            Instant stop,
+            int limit) {
         int effectiveLimit = Math.max(1, Math.min(limit, MAX_EXPORT_LIMIT));
-        String sql = buildQuerySql(channel, device, mode, range, start, stop, effectiveLimit, false);
+        String sql = buildQuerySql(channel, device, serialNumber, deviceType, mode, range, start, stop, effectiveLimit, false);
         return executeSqlQuery(sql);
     }
 
     String buildQuerySql(
             String channel,
             String device,
+            PublishMode mode,
+            String range,
+            Instant start,
+            Instant stop,
+            int limit,
+            boolean descending) {
+        return buildQuerySql(channel, device, null, null, mode, range, start, stop, limit, descending);
+    }
+
+    String buildQuerySql(
+            String channel,
+            String device,
+            String serialNumber,
+            String deviceType,
             PublishMode mode,
             String range,
             Instant start,
@@ -157,6 +231,12 @@ public class InfluxDbTelemetryService {
         }
         if (device != null && !device.isBlank()) {
             predicates.add("device = '" + requireSafeIdentifier(device.trim(), "device") + "'");
+        }
+        if (serialNumber != null && !serialNumber.isBlank()) {
+            predicates.add("serial_number = '" + requireSafeTagValue(serialNumber.trim(), "serialNumber") + "'");
+        }
+        if (deviceType != null && !deviceType.isBlank()) {
+            predicates.add("device_type = '" + requireSafeTagValue(deviceType.trim(), "deviceType") + "'");
         }
         if (mode != null) {
             predicates.add("publish_mode = '" + mode.name() + "'");
@@ -197,12 +277,23 @@ public class InfluxDbTelemetryService {
         if (raw.containsKey("publish_mode")) {
             ordered.put("publish_mode", raw.get("publish_mode"));
         }
+        if (raw.containsKey("serial_number")) {
+            ordered.put("serial_number", raw.get("serial_number"));
+        }
+        if (raw.containsKey("device_type")) {
+            ordered.put("device_type", raw.get("device_type"));
+        }
+        if (raw.containsKey("device_name")) {
+            ordered.put("device_name", raw.get("device_name"));
+        }
 
         Map<String, Object> remaining = new TreeMap<>();
         for (Map.Entry<String, Object> entry : raw.entrySet()) {
             String key = entry.getKey();
             if ("time".equals(key) || "channel".equals(key)
-                    || "device".equals(key) || "publish_mode".equals(key)) {
+                    || "device".equals(key) || "publish_mode".equals(key)
+                    || "serial_number".equals(key) || "device_type".equals(key)
+                    || "device_name".equals(key)) {
                 continue;
             }
             remaining.put(key, entry.getValue());
@@ -253,6 +344,13 @@ public class InfluxDbTelemetryService {
 
     private static String requireSafeIdentifier(String value, String fieldName) {
         if (value == null || !SAFE_IDENTIFIER.matcher(value).matches()) {
+            throw new IllegalArgumentException("Invalid " + fieldName + " filter");
+        }
+        return value;
+    }
+
+    private static String requireSafeTagValue(String value, String fieldName) {
+        if (value == null || !SAFE_TAG_VALUE.matcher(value).matches()) {
             throw new IllegalArgumentException("Invalid " + fieldName + " filter");
         }
         return value;

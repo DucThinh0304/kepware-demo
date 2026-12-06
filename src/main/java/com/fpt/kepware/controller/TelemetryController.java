@@ -127,13 +127,22 @@ public class TelemetryController {
     public List<Map<String, Object>> queryRecent(
             @RequestParam(required = false) String channel,
             @RequestParam(required = false) String device,
+            @RequestParam(required = false) String serialNumber,
+            @RequestParam(required = false) String deviceType,
             @RequestParam(required = false) PublishMode mode,
             @RequestParam(defaultValue = "-15m") String range,
             @RequestParam(required = false) String start,
             @RequestParam(required = false) String stop,
             @RequestParam(defaultValue = "20") int limit) {
-        return influxDb.queryRecent(
-                channel, device, mode, range, parseInstant(start, "start"), parseInstant(stop, "stop"), limit);
+        boolean hasBusinessFilter = (serialNumber != null && !serialNumber.isBlank())
+                || (deviceType != null && !deviceType.isBlank());
+        return hasBusinessFilter
+                ? influxDb.queryRecent(
+                        channel, device, serialNumber, deviceType, mode, range,
+                        parseInstant(start, "start"), parseInstant(stop, "stop"), limit)
+                : influxDb.queryRecent(
+                        channel, device, mode, range,
+                        parseInstant(start, "start"), parseInstant(stop, "stop"), limit);
     }
 
     public ResponseEntity<StreamingResponseBody> exportCsv(
@@ -144,18 +153,34 @@ public class TelemetryController {
             String start,
             String stop,
             int limit) {
-        return exportCsv(channel, device, mode, range, start, stop, limit, null, null);
+        return exportCsv(channel, device, null, null, mode, range, start, stop, limit, null, null);
+    }
+
+    public ResponseEntity<StreamingResponseBody> exportCsv(
+            String channel,
+            String device,
+            PublishMode mode,
+            String range,
+            String start,
+            String stop,
+            int limit,
+            String expression,
+            Long ruleId) {
+        return exportCsv(channel, device, null, null, mode, range, start, stop, limit, expression, ruleId);
     }
 
     /**
      * Exports InfluxDB 3 telemetry data as a downloadable UTF-8 CSV file (Excel/Pandas ready).
-     * Supports relative range (-1h, -24h), ISO-8601 UTC start/stop timestamps, and optional dynamic
-     * MVEL filtering via {@code expression} or {@code ruleId}.
+     * Supports relative range (-1h, -24h), ISO-8601 UTC start/stop timestamps, business filters
+     * ({@code serialNumber}, {@code deviceType}), and optional dynamic MVEL filtering via
+     * {@code expression} or {@code ruleId}.
      */
     @GetMapping(value = "/export/csv", produces = "text/csv;charset=UTF-8")
     public ResponseEntity<StreamingResponseBody> exportCsv(
             @RequestParam(required = false) String channel,
             @RequestParam(required = false) String device,
+            @RequestParam(required = false) String serialNumber,
+            @RequestParam(required = false) String deviceType,
             @RequestParam(required = false) PublishMode mode,
             @RequestParam(defaultValue = "-1h") String range,
             @RequestParam(required = false) String start,
@@ -163,17 +188,27 @@ public class TelemetryController {
             @RequestParam(defaultValue = "10000") int limit,
             @RequestParam(required = false) String expression,
             @RequestParam(required = false) Long ruleId) {
-        List<Map<String, Object>> rows = influxDb.queryForExport(
-                channel, device, mode, range, parseInstant(start, "start"), parseInstant(stop, "stop"), limit);
-        int totalRows = rows.size();
         boolean filtered = (expression != null && !expression.isBlank()) || ruleId != null;
+        String resolvedExpr = filtered
+                ? alertRuleService.resolveDynamicExpression(expression, null, ruleId)
+                : null;
+
+        List<Map<String, Object>> rows = (serialNumber != null && !serialNumber.isBlank())
+                || (deviceType != null && !deviceType.isBlank())
+                ? influxDb.queryForExport(
+                        channel, device, serialNumber, deviceType, mode, range,
+                        parseInstant(start, "start"), parseInstant(stop, "stop"), limit)
+                : influxDb.queryForExport(
+                        channel, device, mode, range,
+                        parseInstant(start, "start"), parseInstant(stop, "stop"), limit);
+        int totalRows = rows.size();
 
         if (filtered) {
-            String resolvedExpr = alertRuleService.resolveDynamicExpression(expression, null, ruleId);
             rows = csvFilterService.filterRows(rows, resolvedExpr);
         }
 
-        String baseFilename = csvExport.buildFilename(channel, device, mode, Instant.now());
+        String nameChannel = (serialNumber != null && !serialNumber.isBlank()) ? serialNumber : channel;
+        String baseFilename = csvExport.buildFilename(nameChannel, device, mode, Instant.now());
         String filename = filtered ? baseFilename.replace(".csv", "_filtered.csv") : baseFilename;
 
         List<Map<String, Object>> exportRows = rows;

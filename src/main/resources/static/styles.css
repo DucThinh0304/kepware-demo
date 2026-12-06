@@ -684,3 +684,23 @@ tbody td.num {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* Device Onboarding Tab */
+.onboarding-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.onboarding-file-field {
+  flex: 1 1 280px;
+}
+
+.onboarding-actions-cell {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+}

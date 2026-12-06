@@ -21,6 +21,7 @@ A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing 
 | 13 | CRUD multi-condition asset alert rules (CSV folder + in-memory cache) & dual PostgreSQL / InfluxDB 3 alert storage | Implemented | `CsvAlertRuleStore`, `AlertRuleController` (`/api/alert-rules`), `AlertController` (`/api/alerts`), `AlertRuleService`, `AlertStorageDispatcher`, `InfluxDbAlertStorageService` |
 | 14 | Evaluate business rules using sandboxed, pre-compiled MVEL expression engine | Implemented | `MvelRuleEngine`, `RuleExpressionBuilder`, `AlertEvaluationService` (hooked into real-time MQTT pipeline) |
 | 15 | Dynamic per-file CSV signal filtering via MVEL producing a new filtered CSV file | Implemented | `CsvFilterService`, `POST /api/telemetry/filter/csv`, `POST /api/telemetry/export/csv/filtered`, `GET /api/telemetry/export/csv?expression=...` |
+| 16 | Zero-config CSV device onboarding (1:1 channel per `serial_number`, template + Simulator fallback, idempotent upsert) | Implemented | `OnboardingController` (`/api/onboarding/...`), `DeviceOnboardingService`, `DeviceTemplateCatalog`, `OnboardingCsvParser`, `DeviceRegistryCache` |
 
 ## Names: Our API vs Kepware
 
@@ -58,6 +59,37 @@ Read/Export:  TelemetryController -> InfluxDbTelemetryService (SQL over Arrow Fl
 - **Alert rules (CSV folder + in-memory cache):** `CsvAlertRuleStore` scans `*.csv` files in `alerts.rules.directory` (default `./alert-rules`, template in [sample-rules.csv](alert-rules/sample-rules.csv)) for always-on rules, validates and compiles `STRUCTURED`/`MVEL` expressions into an immutable in-memory cache (`RuleCacheSnapshot`), and polls for external file edits (`alerts.rules.scan-interval-ms`, or manually via `POST /api/alert-rules/reload`). REST CRUD operations (`POST`/`PUT`/`PATCH`/`DELETE /api/alert-rules`) write atomically back to CSV (`default-file: alert-rules.csv`, or each rule's owning CSV file) and update the cache immediately. Triggered operational alerts (`alert_events`) remain stored in PostgreSQL and InfluxDB 3.
 - `GlobalExceptionHandler` returns a consistent `ApiError` JSON payload with `correlationId` (`X-Correlation-Id`), mapping Kepware `404`/`400`/`409`/`5xx` and OPC-UA errors to accurate HTTP statuses. Run with `--spring.profiles.active=json-logs` for ECS structured JSON logs.
 
+## Zero-Config CSV Device Onboarding
+
+Clients do not need to manage Kepware channels, devices, tag groups, tags, or IoT Gateway items manually. Instead, provide a business-level CSV (see [sample-devices.csv](sample-devices.csv) in the project root):
+
+```csv
+device_type,serial_number,device_name,monitors,device_address,publish_mode
+Pump,SN-PUMP-001,Cooling Pump Line 1,"temperature;pressure;flow_rate",,CYCLE
+CNC_Machine,SN-CNC-001,CNC Mill A,"temperature;spindle_speed;vibration;load_percent",,CYCLE
+Motor,SN-MTR-001,Conveyor Motor 1,ALL,,ON_CHANGE
+Environmental_Sensor,SN-ENV-001,Cleanroom Sensor North,"temperature;humidity;co2_ppm",,ON_CHANGE
+```
+
+### CSV Columns
+
+| Column | Required | Description |
+|---|---|---|
+| `device_type` | Yes | Logical equipment profile (built-in: `Pump`, `CNC_Machine`, `Motor`, `Power_Meter`, `Environmental_Sensor`, `Modbus_Pump`, or custom templates under `onboarding.templates-directory` / `PUT /api/onboarding/templates/{deviceType}`) |
+| `serial_number` | Yes | Unique physical device ID — maps **1:1** to the Kepware **channel name** (`1 channel = 1 device`). Repeated rows with the same `serial_number` are merged automatically |
+| `device_name` | Yes | Display name (used as the Kepware device name inside its channel and tagged on InfluxDB 3 points) |
+| `monitors` | No | Metrics to monitor separated by `;`, `\|`, or `,` (or `ALL` / blank to enable all metrics in the device template). Unknown types/metrics fall back to Kepware `Simulator` addresses (`R0`, `R1`, ...) when `onboarding.allow-simulator-fallback=true` |
+| `device_address` | Conditional | Network/PLC address (e.g., `192.168.1.10.1` for `Modbus_Pump`); optional for `Simulator` templates (defaults to `"1"`) |
+| `publish_mode` | No | `CYCLE` or `ON_CHANGE` (defaults to template / `onboarding.default-publish-mode`) |
+
+### Upload & Query Endpoints
+
+- **Preview (dry run, no Kepware/DB writes):** `POST /api/onboarding/import?dryRun=true` (`multipart/form-data`, field `file`)
+- **Import & provision (idempotent upsert):** `POST /api/onboarding/import` (`multipart/form-data`, field `file`) — or use the **Device Onboarding** tab at `http://localhost:8080/`
+- **List / inspect onboarded devices:** `GET /api/onboarding/devices`, `GET /api/onboarding/devices/{serialNumber}`
+- **Query / export InfluxDB 3 telemetry by serial number:** `GET /api/onboarding/devices/{serialNumber}/telemetry`, `GET /api/onboarding/devices/{serialNumber}/export/csv` (also filterable on `GET /api/telemetry/query?serialNumber=...&deviceType=...`)
+- **Manage device templates:** `GET /api/onboarding/templates`, `PUT /api/onboarding/templates/{deviceType}`
+
 ## Run
 
 1. Set the required environment variables (or configure an ignored `application-local.yml`):
@@ -75,5 +107,6 @@ Read/Export:  TelemetryController -> InfluxDbTelemetryService (SQL over Arrow Fl
 
 ## Documentation & Utilities
 
+- [sample-devices.csv](sample-devices.csv) — Ready-to-upload sample CSV for zero-config device onboarding
 - [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md) — Mermaid sequence diagrams (+ [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg))
 - [test.http](test.http) — Ready-to-run HTTP requests for every endpoint

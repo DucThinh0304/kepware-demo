@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.ToIntFunction;
 
 import com.fpt.kepware.dto.DeviceSnapshotResponse;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
@@ -67,16 +68,21 @@ public class DeviceSnapshotCache {
     }
 
     public List<DeviceSnapshotResponse> getAllSnapshots(int expectedTags) {
+        return getAllSnapshots(key -> expectedTags);
+    }
+
+    public List<DeviceSnapshotResponse> getAllSnapshots(ToIntFunction<DeviceKey> expectedTagsResolver) {
         return states.entrySet().stream()
                 .map(entry -> {
                     DeviceKey key = entry.getKey();
                     Snapshot snapshot = entry.getValue().copy();
+                    int expected = expectedTagsResolver.applyAsInt(key);
                     return new DeviceSnapshotResponse(
                             key.channel(),
                             key.device(),
                             snapshot.tags().size(),
-                            expectedTags,
-                            snapshot.tags().size() >= expectedTags,
+                            expected,
+                            snapshot.tags().size() >= expected,
                             snapshot.lastUpdatedAt(),
                             snapshot.tags());
                 })

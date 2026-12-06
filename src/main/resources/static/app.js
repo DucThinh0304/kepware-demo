@@ -1,7 +1,9 @@
 (() => {
   "use strict";
 
-  const FIXED_TELEMETRY_COLS = ["time", "channel", "device", "publish_mode"];
+  const FIXED_TELEMETRY_COLS = [
+    "time", "channel", "device", "publish_mode", "serial_number", "device_type", "device_name"
+  ];
   const FIXED_ALERT_COLS = ["time", "channel", "device", "rule_name", "severity", "status", "message", "publish_mode"];
   const CHART_PALETTE = [
     "#2563eb", "#059669", "#d97706", "#dc2626", "#7c3aed",
@@ -14,6 +16,7 @@
     telemetryRows: [],
     alertRows: [],
     snapshots: [],
+    onboardedDevices: [],
     numericTags: [],
     selectedTags: new Set(),
     tagsInitialized: false,
@@ -38,6 +41,7 @@
     kpiMessagesReceived: document.getElementById("kpiMessagesReceived"),
     kpiLiveDevices: document.getElementById("kpiLiveDevices"),
     snapshotCountBadge: document.getElementById("snapshotCountBadge"),
+    onboardedCountBadge: document.getElementById("onboardedCountBadge"),
 
     channelOptions: document.getElementById("channelOptions"),
     deviceOptions: document.getElementById("deviceOptions"),
@@ -46,12 +50,15 @@
     tabPanels: {
       telemetry: document.getElementById("tab-telemetry"),
       snapshots: document.getElementById("tab-snapshots"),
-      alerts: document.getElementById("tab-alerts")
+      alerts: document.getElementById("tab-alerts"),
+      onboarding: document.getElementById("tab-onboarding")
     },
 
     telemetryFilterForm: document.getElementById("telemetryFilterForm"),
     filterChannel: document.getElementById("filterChannel"),
     filterDevice: document.getElementById("filterDevice"),
+    filterSerial: document.getElementById("filterSerial"),
+    filterDeviceType: document.getElementById("filterDeviceType"),
     filterMode: document.getElementById("filterMode"),
     filterRange: document.getElementById("filterRange"),
     filterLimit: document.getElementById("filterLimit"),
@@ -97,7 +104,22 @@
     alertsRowBadge: document.getElementById("alertsRowBadge"),
     alertsQuickSearch: document.getElementById("alertsQuickSearch"),
     alertsTable: document.getElementById("alertsTable"),
-    alertsEmpty: document.getElementById("alertsEmpty")
+    alertsEmpty: document.getElementById("alertsEmpty"),
+
+    onboardingUploadForm: document.getElementById("onboardingUploadForm"),
+    onboardingCsvFile: document.getElementById("onboardingCsvFile"),
+    previewOnboardingBtn: document.getElementById("previewOnboardingBtn"),
+    importOnboardingBtn: document.getElementById("importOnboardingBtn"),
+    onboardingError: document.getElementById("onboardingError"),
+    onboardingReportCard: document.getElementById("onboardingReportCard"),
+    onboardingReportTitle: document.getElementById("onboardingReportTitle"),
+    onboardingSummaryPills: document.getElementById("onboardingSummaryPills"),
+    onboardingReportTable: document.getElementById("onboardingReportTable"),
+    onboardedDevicesBadge: document.getElementById("onboardedDevicesBadge"),
+    onboardingQuickSearch: document.getElementById("onboardingQuickSearch"),
+    refreshOnboardedBtn: document.getElementById("refreshOnboardedBtn"),
+    onboardedDevicesTable: document.getElementById("onboardedDevicesTable"),
+    onboardedDevicesEmpty: document.getElementById("onboardedDevicesEmpty")
   };
 
   function escapeHtml(value) {
@@ -242,12 +264,16 @@
     const params = new URLSearchParams();
     const channel = els.filterChannel.value.trim();
     const device = els.filterDevice.value.trim();
+    const serialNumber = els.filterSerial ? els.filterSerial.value.trim() : "";
+    const deviceType = els.filterDeviceType ? els.filterDeviceType.value.trim() : "";
     const mode = els.filterMode.value;
     const range = els.filterRange.value;
     const limit = els.filterLimit.value;
 
     if (channel) params.set("channel", channel);
     if (device) params.set("device", device);
+    if (serialNumber) params.set("serialNumber", serialNumber);
+    if (deviceType) params.set("deviceType", deviceType);
     if (mode) params.set("mode", mode);
 
     if (range === "custom") {
@@ -798,7 +824,168 @@
       loadSnapshots();
     } else if (tabName === "alerts") {
       loadAlerts();
+    } else if (tabName === "onboarding") {
+      loadOnboardedDevices();
     }
+  }
+
+  async function loadOnboardedDevices() {
+    clearError(els.onboardingError);
+    try {
+      const devices = await fetchJson("/api/onboarding/devices");
+      state.onboardedDevices = Array.isArray(devices) ? devices : [];
+      if (els.onboardedCountBadge) {
+        els.onboardedCountBadge.textContent = String(state.onboardedDevices.length);
+      }
+      renderOnboardedDevices();
+    } catch (err) {
+      showError(els.onboardingError, err);
+    }
+  }
+
+  function renderOnboardedDevices() {
+    const query = (els.onboardingQuickSearch ? els.onboardingQuickSearch.value : "").trim().toLowerCase();
+    const rows = state.onboardedDevices.filter((d) => {
+      if (!query) return true;
+      return [d.serialNumber, d.deviceName, d.deviceType, d.kepwareChannel, d.kepwareDevice]
+        .some((v) => v && String(v).toLowerCase().includes(query));
+    });
+
+    els.onboardedDevicesBadge.textContent =
+      rows.length === state.onboardedDevices.length
+        ? `${rows.length} devices`
+        : `${rows.length} / ${state.onboardedDevices.length} devices`;
+
+    const tbody = els.onboardedDevicesTable.querySelector("tbody");
+    if (rows.length === 0) {
+      tbody.innerHTML = "";
+      els.onboardedDevicesEmpty.classList.remove("hidden");
+      return;
+    }
+
+    els.onboardedDevicesEmpty.classList.add("hidden");
+    tbody.innerHTML = rows
+      .map((d) => {
+        const statusKind = d.status === "PROVISIONED" ? "ok" : d.status === "PARTIAL" ? "warn" : "err";
+        const modeKind = d.publishMode === "CYCLE" ? "info" : "teal";
+        const monitors = Array.isArray(d.monitors) ? d.monitors.map((m) => m.metricName) : [];
+        const ts = formatTimestamp(d.updatedAt);
+        return `
+          <tr>
+            <td class="mono">${escapeHtml(d.serialNumber)}</td>
+            <td>${escapeHtml(d.deviceName)}</td>
+            <td><span class="pill pill-neutral">${escapeHtml(d.deviceType)}</span></td>
+            <td><span class="pill pill-${modeKind}">${escapeHtml(d.publishMode || "--")}</span></td>
+            <td><span class="pill pill-${statusKind}" title="${escapeHtml(d.lastError || "")}">${escapeHtml(d.status)}</span></td>
+            <td class="mono">${escapeHtml(monitors.join(", ") || "--")}</td>
+            <td class="mono" title="${escapeHtml(ts.title)}">${escapeHtml(ts.display)}</td>
+            <td class="onboarding-actions-cell">
+              <button type="button" class="btn btn-secondary btn-xs view-onboarded-btn"
+                data-serial="${escapeHtml(d.serialNumber)}"
+                data-channel="${escapeHtml(d.kepwareChannel)}"
+                data-device="${escapeHtml(d.kepwareDevice)}">View Telemetry</button>
+              <a class="btn btn-ghost btn-xs" href="/api/onboarding/devices/${encodeURIComponent(d.serialNumber)}/export/csv">CSV</a>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  async function submitOnboardingCsv(dryRun) {
+    clearError(els.onboardingError);
+    const file = els.onboardingCsvFile && els.onboardingCsvFile.files && els.onboardingCsvFile.files[0];
+    if (!file) {
+      showError(els.onboardingError, "Please choose a CSV file to upload.");
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    els.previewOnboardingBtn.disabled = true;
+    els.importOnboardingBtn.disabled = true;
+    try {
+      const response = await fetch(`/api/onboarding/import?dryRun=${dryRun ? "true" : "false"}`, {
+        method: "POST",
+        body: formData
+      });
+      const rawText = await response.text();
+      let payload = null;
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText);
+        } catch (_) {
+          payload = null;
+        }
+      }
+      if (!response.ok) {
+        const msg = (payload && (payload.message || payload.error)) || rawText || `HTTP ${response.status}`;
+        throw new Error(msg);
+      }
+      renderOnboardingReport(payload);
+      if (!dryRun) {
+        await loadOnboardedDevices();
+      }
+    } catch (err) {
+      showError(els.onboardingError, err);
+    } finally {
+      els.previewOnboardingBtn.disabled = false;
+      els.importOnboardingBtn.disabled = false;
+    }
+  }
+
+  function renderOnboardingReport(report) {
+    if (!report) return;
+    els.onboardingReportCard.classList.remove("hidden");
+    els.onboardingReportTitle.textContent = report.dryRun
+      ? `Dry-Run Preview (${report.totalCsvRows} CSV rows)`
+      : `Import Complete (${report.totalCsvRows} CSV rows)`;
+
+    els.onboardingSummaryPills.innerHTML = [
+      `<span class="pill pill-ok">${report.dryRun ? "Planned Create" : "Created"}: ${report.created}</span>`,
+      `<span class="pill pill-info">${report.dryRun ? "Planned Update" : "Updated"}: ${report.updated}</span>`,
+      `<span class="pill pill-neutral">Unchanged: ${report.unchanged}</span>`,
+      `<span class="pill ${report.failed > 0 ? "pill-err" : "pill-neutral"}">Failed: ${report.failed}</span>`
+    ].join("");
+
+    const tbody = els.onboardingReportTable.querySelector("tbody");
+    const items = Array.isArray(report.results) ? report.results : [];
+    tbody.innerHTML = items
+      .map((r) => {
+        const actionKind =
+          r.action === "FAILED"
+            ? "err"
+            : r.action === "UNCHANGED"
+              ? "neutral"
+              : r.action === "UPDATED" || r.action === "PLANNED_UPDATE"
+                ? "info"
+                : "ok";
+        const monitors = [
+          ...(r.monitorsCreated || []).map((m) => `+${m}`),
+          ...(r.monitorsExisting || [])
+        ];
+        const target = r.kepwareChannel ? `${r.kepwareChannel}.${r.kepwareDevice || ""}` : "--";
+        const notes = [
+          r.error ? `ERROR: ${r.error}` : null,
+          ...(r.warnings || []).map((w) => `WARN: ${w}`)
+        ]
+          .filter(Boolean)
+          .join(" | ");
+        return `
+          <tr>
+            <td class="mono">${escapeHtml(r.serialNumber || "--")}</td>
+            <td>${escapeHtml(r.deviceType || "--")}</td>
+            <td>${escapeHtml(r.deviceName || "--")}</td>
+            <td><span class="pill pill-${actionKind}">${escapeHtml(r.action)}</span></td>
+            <td>${r.publishMode ? `<span class="pill pill-${r.publishMode === "CYCLE" ? "info" : "teal"}">${escapeHtml(r.publishMode)}</span>` : "--"}</td>
+            <td class="mono">${escapeHtml(target)}</td>
+            <td class="mono">${escapeHtml(monitors.join(", ") || "--")}</td>
+            <td>${escapeHtml(notes || "OK")}</td>
+          </tr>
+        `;
+      })
+      .join("");
   }
 
   async function refreshActiveView() {
@@ -813,6 +1000,8 @@
       await loadSnapshots();
     } else if (state.activeTab === "alerts") {
       await loadAlerts();
+    } else if (state.activeTab === "onboarding") {
+      await loadOnboardedDevices();
     }
   }
 
@@ -936,6 +1125,26 @@
       window.location.href = `/api/alerts/export/csv?${params.toString()}`;
     });
 
+    if (els.onboardingUploadForm) {
+      els.onboardingUploadForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        submitOnboardingCsv(false);
+      });
+      els.previewOnboardingBtn.addEventListener("click", () => submitOnboardingCsv(true));
+      els.refreshOnboardedBtn.addEventListener("click", loadOnboardedDevices);
+      els.onboardingQuickSearch.addEventListener("input", renderOnboardedDevices);
+      els.onboardedDevicesTable.addEventListener("click", (e) => {
+        const btn = e.target.closest(".view-onboarded-btn");
+        if (!btn) return;
+        els.filterChannel.value = btn.dataset.channel || "";
+        els.filterDevice.value = btn.dataset.device || "";
+        if (els.filterSerial) els.filterSerial.value = "";
+        if (els.filterDeviceType) els.filterDeviceType.value = "";
+        switchTab("telemetry");
+        loadTelemetry();
+      });
+    }
+
     if (typeof ResizeObserver !== "undefined") {
       const observer = new ResizeObserver(() => {
         if (state.activeTab === "telemetry") {
@@ -957,6 +1166,7 @@
     applyTheme(savedTheme);
     bindEvents();
     refreshActiveView();
+    loadOnboardedDevices();
   }
 
   init();

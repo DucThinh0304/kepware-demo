@@ -126,7 +126,7 @@ public class IotGatewayService {
     }
 
     /** Kepware names an IoT item after its tag: "Channel1.Device1.Tag1" -> "Channel1_Device1_Tag1". */
-    static String iotItemName(String serverTag) {
+    public static String iotItemName(String serverTag) {
         String name = serverTag.replace('.', '_');
         return name.startsWith("_") ? name.substring(1) : name;
     }
