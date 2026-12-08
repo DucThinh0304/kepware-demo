@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import java.net.http.HttpHeaders;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -129,5 +130,33 @@ class InfluxDbTelemetryWriteTest {
         CountDownLatch acked = new CountDownLatch(1);
         disabled.writeSnapshots(PublishMode.CYCLE, row("D1"), acked::countDown);
         assertThat(acked.getCount()).isZero();
+    }
+
+    @Test
+    void normalizeRowOmitsNullTagFieldsAndNullOptionalMetadataWhilePreservingZeroAndFalse() {
+        Map<String, Object> raw = new LinkedHashMap<>();
+        raw.put("time", 1_700_000_000_000L);
+        raw.put("channel", "Ch");
+        raw.put("device", "D1");
+        raw.put("publish_mode", "CYCLE");
+        raw.put("serial_number", "SN-01");
+        raw.put("device_type", null);
+        raw.put("device_name", null);
+        raw.put("deleted_device_tag", null);
+        raw.put("temp", 0.0);
+        raw.put("running", false);
+
+        Map<String, Object> normalized = InfluxDbTelemetryService.normalizeRow(raw);
+
+        assertThat(normalized)
+                .containsEntry("channel", "Ch")
+                .containsEntry("device", "D1")
+                .containsEntry("publish_mode", "CYCLE")
+                .containsEntry("serial_number", "SN-01")
+                .containsEntry("temp", 0.0)
+                .containsEntry("running", false)
+                .doesNotContainKey("device_type")
+                .doesNotContainKey("device_name")
+                .doesNotContainKey("deleted_device_tag");
     }
 }

@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -25,6 +26,7 @@ import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
+import org.eclipse.paho.client.mqttv3.MqttTopic;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,19 +57,29 @@ public class MqttSubscriberService implements MqttCallbackExtended {
         t.setDaemon(true);
         return t;
     });
+    private final Executor subscribeExecutor;
 
     private volatile IMqttClient client;
     private volatile boolean shuttingDown;
 
     @Autowired
     public MqttSubscriberService(MqttProperties props, TelemetryProcessingService processor) {
-        this(props, processor, null);
+        this(props, processor, null, null);
     }
 
     MqttSubscriberService(MqttProperties props, TelemetryProcessingService processor, IMqttClient client) {
+        this(props, processor, client, Runnable::run);
+    }
+
+    MqttSubscriberService(
+            MqttProperties props,
+            TelemetryProcessingService processor,
+            IMqttClient client,
+            Executor subscribeExecutor) {
         this.props = props;
         this.processor = processor;
         this.client = client;
+        this.subscribeExecutor = subscribeExecutor != null ? subscribeExecutor : this.connector;
         for (TopicSubscription sub : props.subscriptions()) {
             this.subscriptions.put(sub.topic(), new RegisteredSubscription(sub, telemetryListener(sub.mode())));
         }
@@ -119,6 +131,18 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     @Override
     public void connectComplete(boolean reconnect, String serverURI) {
         log.info("MQTT {} to {}", reconnect ? "reconnected" : "connected", serverURI);
+        if (!shuttingDown) {
+            // Offload subscribe() from Paho's CommsCallback thread so queued persistent-session
+            // PUBLISH packets can drain without deadlocking CommsReceiver -> CommsCallback.
+            subscribeExecutor.execute(this::resubscribeAll);
+        }
+    }
+
+    private void resubscribeAll() {
+        IMqttClient activeClient = this.client;
+        if (shuttingDown || activeClient == null) {
+            return;
+        }
         List<RegisteredSubscription> active = snapshotRegistrations();
         if (active.isEmpty()) {
             log.warn("No MQTT topic subscriptions configured under mqtt.subscriptions");
@@ -134,7 +158,7 @@ public class MqttSubscriberService implements MqttCallbackExtended {
                 qos[i] = entry.config().effectiveQos(props.qos());
                 listeners[i] = entry.listener();
             }
-            client.subscribe(topics, qos, listeners);
+            activeClient.subscribe(topics, qos, listeners);
             log.info("Subscribed to {} MQTT topic(s): {}", active.size(), getSubscriptions());
         } catch (MqttException e) {
             log.error("Failed to subscribe to MQTT topics: {}", e.getMessage(), e);
@@ -223,9 +247,23 @@ public class MqttSubscriberService implements MqttCallbackExtended {
 
     @Override
     public void messageArrived(String topic, MqttMessage message) {
-        // Subscribed topics are dispatched directly to their per-topic IMqttMessageListener.
-        log.warn("Received MQTT message on topic '{}' with no registered listener; acking and ignoring it", topic);
-        ack(message); // otherwise it would hold a broker in-flight slot forever
+        // Persistent-session messages can arrive before subscribe() registers per-topic listeners;
+        // route them by matching the configured topic filters instead of dropping them.
+        boolean matched = false;
+        for (RegisteredSubscription entry : snapshotRegistrations()) {
+            if (MqttTopic.isMatched(entry.config().topic(), topic)) {
+                matched = true;
+                try {
+                    entry.listener().messageArrived(topic, message);
+                } catch (Exception e) {
+                    log.error("Unexpected error routing MQTT message on topic '{}': {}", topic, e.getMessage(), e);
+                }
+            }
+        }
+        if (!matched) {
+            log.warn("Received MQTT message on topic '{}' with no registered listener; acking and ignoring it", topic);
+            ack(message); // otherwise it would hold a broker in-flight slot forever
+        }
     }
 
     @Override

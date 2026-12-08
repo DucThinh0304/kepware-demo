@@ -154,6 +154,74 @@ class MqttSubscriberServiceTest {
         verify(mockClient).messageArrivedComplete(8, 1);
     }
 
+    @Test
+    void connectCompleteOffloadsSubscribeOffCallbackThread() throws Exception {
+        IMqttClient mockClient = mock(IMqttClient.class);
+        TelemetryProcessingService mockProcessor = mock(TelemetryProcessingService.class);
+        MqttProperties props = new MqttProperties(
+                false, "tcp://127.0.0.1:1883", "test-client", "", "", 1,
+                List.of(
+                        TopicSubscription.of("kepware/cycle", PublishMode.CYCLE),
+                        TopicSubscription.of("kepware/onchange", PublishMode.ON_CHANGE)),
+                5000);
+
+        List<Runnable> scheduled = new ArrayList<>();
+        MqttSubscriberService subscriber =
+                new MqttSubscriberService(props, mockProcessor, mockClient, scheduled::add);
+
+        subscriber.connectComplete(false, "tcp://127.0.0.1:1883");
+
+        verify(mockClient, never()).subscribe(any(String[].class), any(int[].class), any(IMqttMessageListener[].class));
+        assertThat(scheduled).hasSize(1);
+
+        scheduled.get(0).run();
+
+        ArgumentCaptor<String[]> topicsCaptor = ArgumentCaptor.forClass(String[].class);
+        ArgumentCaptor<int[]> qosCaptor = ArgumentCaptor.forClass(int[].class);
+        ArgumentCaptor<IMqttMessageListener[]> listenersCaptor =
+                ArgumentCaptor.forClass(IMqttMessageListener[].class);
+        verify(mockClient).subscribe(topicsCaptor.capture(), qosCaptor.capture(), listenersCaptor.capture());
+        assertThat(topicsCaptor.getValue()).containsExactly("kepware/cycle", "kepware/onchange");
+        assertThat(qosCaptor.getValue()).containsExactly(1, 1);
+        assertThat(listenersCaptor.getValue()).hasSize(2);
+    }
+
+    @Test
+    void messageArrivedBeforeSubscribeRoutesToMatchingListenerAndDefersAck() throws Exception {
+        IMqttClient mockClient = mock(IMqttClient.class);
+        TelemetryProcessingService mockProcessor = mock(TelemetryProcessingService.class);
+        MqttProperties props = new MqttProperties(
+                false, "tcp://127.0.0.1:1883", "test-client", "", "", 1,
+                List.of(
+                        TopicSubscription.of("kepware/cycle", PublishMode.CYCLE),
+                        TopicSubscription.of("plant1/+/events", PublishMode.ON_CHANGE)),
+                5000);
+
+        MqttSubscriberService subscriber =
+                new MqttSubscriberService(props, mockProcessor, mockClient, r -> { });
+
+        MqttMessage telemetry = message("{\"v\":1}");
+        telemetry.setId(11);
+        subscriber.messageArrived("kepware/cycle", telemetry);
+
+        ArgumentCaptor<Runnable> ackCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mockProcessor).processMessage(eq("kepware/cycle"), eq(PublishMode.CYCLE), eq("{\"v\":1}"), ackCaptor.capture());
+        verify(mockClient, never()).messageArrivedComplete(anyInt(), anyInt());
+
+        ackCaptor.getValue().run();
+        verify(mockClient).messageArrivedComplete(11, 1);
+
+        MqttMessage wildcardMsg = message("{\"v\":2}");
+        wildcardMsg.setId(12);
+        subscriber.messageArrived("plant1/lineA/events", wildcardMsg);
+        verify(mockProcessor).processMessage(eq("plant1/lineA/events"), eq(PublishMode.ON_CHANGE), eq("{\"v\":2}"), any(Runnable.class));
+
+        MqttMessage unmatched = message("ignored");
+        unmatched.setId(13);
+        subscriber.messageArrived("other/topic", unmatched);
+        verify(mockClient).messageArrivedComplete(13, 1);
+    }
+
     private static MqttMessage message(String text) {
         return new MqttMessage(text.getBytes(StandardCharsets.UTF_8));
     }

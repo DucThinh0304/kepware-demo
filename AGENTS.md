@@ -77,9 +77,24 @@ Single backend instance. In-memory state (snapshot cache, alert state, rule cach
 the fixed MQTT client id (required for the persistent session) are not safe for multiple replicas. Do not scale out without redesigning
 these (see device-partitioned routing discussion in project history).
 
+## Stack, Naming & Safety Invariants
+
+- **Stack**: Spring Boot `4.1.2`, Java `21`, PostgreSQL (JPA `ddl-auto: update`), InfluxDB 3 Core, Eclipse Paho MQTT, Eclipse Milo OPC-UA, Caffeine cache.
+- **API ↔ Kepware terms**: `asset` = Kepware device, `signal group` = tag group, `signal` = tag.
+- **1:1 onboarding naming**: `channel` = sanitized `serial_number` (unique 1:1), `device` = sanitized `device_name`, `tag group` = `Monitored`, `tag` = `snake_case` metric name. Allowed identifier chars: `[A-Za-z0-9_-]` (no `.`, no spaces, never leading `_` or `-`).
+- **Path conventions**: full tag path `Channel.Device[.Group...].Tag`; IoT item name replaces `.` with `_` (strip leading `_`); OPC-UA nodeId `ns=2;s=...` (enable/disable uses `._System._Enabled`); MQTT parser (`KepwarePayloadParser`) extracts `channel = parts[0]`, `device = parts[1]`, and bare `tagName = parts[last]` (group omitted in InfluxDB fields and alert rules).
+- **Caching invariant**: Caffeine caches Kepware Config API metadata only (`channels`, `devices`, `tagGroups`, `signals`, `iotAgents`, `iotItems`); **never** cache live telemetry, InfluxDB queries, or OPC-UA reads/writes/status.
+- **Expression & SQL safety**:
+  - Alert and CSV filter expressions must compile through `SafeExpressionEngine` (closed allowlist AST; never re-introduce unrestricted MVEL/reflection).
+  - Hand-written SQL (`POST /api/sql/query`) allows one `SELECT`/`WITH` only; Postgres runs in a `READ ONLY` transaction with a 10 s timeout.
+  - Alert rule CSVs are owned by the API (`alerts.rules.auto-reload-enabled: false`); hand edits require `POST /api/alert-rules/reload`, and `PUT /api/alert-rules/{id}` supports `expectedUpdatedAt` optimistic locking (`409 ALERT_RULE_CONFLICT`).
+
 ## Conventions
 
-- Run tests with `sh ./mvnw test` (`mvnw` is not executable in this checkout).
+- Run tests offline against H2 (PostgreSQL mode): `.\mvnw.cmd test` on Windows or `sh ./mvnw test` on Unix (`mvnw` is not executable in this checkout).
+- **On-demand skills** (read only when the task touches those subsystems):
+  - [kepware-naming-and-provisioning](.agents/skills/kepware-naming-and-provisioning/SKILL.md) — Kepware naming/sanitization, CSV/JSON onboarding, templates, IoT Gateway provisioning, `KepwareClient`, OPC-UA.
+  - [kepware-alerts-and-querying](.agents/skills/kepware-alerts-and-querying/SKILL.md) — `STRUCTURED`/MVEL rules, `SafeExpressionEngine`, CSV rule store/locking, alert evaluation, InfluxDB 3 & CSV export, `POST /api/sql/query`.
 - A deliberate shortcut gets a comment `shortcut: <the limit>, <when to upgrade>`.
 - `ddl-auto: update` manages the schema; a new unique constraint is silently skipped if existing rows
   violate it, so check for duplicates before deploying constraint changes.

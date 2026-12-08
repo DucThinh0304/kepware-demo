@@ -195,4 +195,32 @@ class CsvExportServiceTest {
                 "time,channel,device,publish_mode,Tag01_Temperature\r\n"
                         + "2026-11-26T16:00:00Z,DemoChannel,Device1,CYCLE,42.0\r\n");
     }
+
+    @Test
+    void omitsDynamicColumnsWhoseValuesAreAllNullAcrossRows() {
+        Map<String, Object> row1 = new LinkedHashMap<>();
+        row1.put("time", "2026-11-26T16:00:00Z");
+        row1.put("channel", "DemoChannel");
+        row1.put("device", "Device1");
+        row1.put("publish_mode", "CYCLE");
+        row1.put("Active_Temp", 0.0);
+        row1.put("Active_Flag", false);
+        row1.put("Deleted_Device_Tag", null);
+
+        Map<String, Object> row2 = new LinkedHashMap<>();
+        row2.put("time", "2026-11-26T16:00:02Z");
+        row2.put("channel", "DemoChannel");
+        row2.put("device", "Device2");
+        row2.put("publish_mode", "CYCLE");
+        row2.put("Active_Temp", null);
+        row2.put("Active_Other", 12.5);
+        row2.put("Deleted_Device_Tag", null);
+
+        String csv = csvExport.toCsv(List.of(row1, row2));
+
+        assertThat(csv).isEqualTo(
+                "time,channel,device,publish_mode,Active_Flag,Active_Other,Active_Temp\r\n"
+                        + "2026-11-26T16:00:00Z,DemoChannel,Device1,CYCLE,false,,0.0\r\n"
+                        + "2026-11-26T16:00:02Z,DemoChannel,Device2,CYCLE,,12.5,\r\n");
+    }
 }

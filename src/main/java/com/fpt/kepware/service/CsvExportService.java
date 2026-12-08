@@ -106,8 +106,9 @@ public class CsvExportService {
     private static List<String> resolveColumns(List<Map<String, Object>> rows) {
         Set<String> dynamicColumns = new TreeSet<>();
         for (Map<String, Object> row : rows) {
-            for (String key : row.keySet()) {
-                if (!FIXED_COLUMNS.contains(key)) {
+            for (Map.Entry<String, Object> entry : row.entrySet()) {
+                String key = entry.getKey();
+                if (!FIXED_COLUMNS.contains(key) && entry.getValue() != null) {
                     dynamicColumns.add(key);
                 }
             }

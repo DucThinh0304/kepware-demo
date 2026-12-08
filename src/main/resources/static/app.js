@@ -363,13 +363,24 @@
       .join("");
   }
 
+  function hasDisplayValue(val) {
+    return val !== null && val !== undefined && val !== "";
+  }
+
   function collectColumns(rows, fixedOrder) {
     const present = new Set();
+    const populated = new Set();
     for (const row of rows) {
-      Object.keys(row).forEach((k) => present.add(k));
+      for (const [k, v] of Object.entries(row)) {
+        present.add(k);
+        if (hasDisplayValue(v)) {
+          populated.add(k);
+        }
+      }
     }
-    const ordered = fixedOrder.filter((col) => present.has(col));
-    const extras = Array.from(present)
+    const visible = populated.size > 0 ? populated : present;
+    const ordered = fixedOrder.filter((col) => visible.has(col));
+    const extras = Array.from(visible)
       .filter((col) => !fixedOrder.includes(col))
       .sort((a, b) => a.localeCompare(b));
     return [...ordered, ...extras];

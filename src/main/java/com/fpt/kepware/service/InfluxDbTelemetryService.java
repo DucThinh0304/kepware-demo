@@ -393,13 +393,13 @@ public class InfluxDbTelemetryService {
         if (raw.containsKey("publish_mode")) {
             ordered.put("publish_mode", raw.get("publish_mode"));
         }
-        if (raw.containsKey("serial_number")) {
+        if (raw.get("serial_number") != null) {
             ordered.put("serial_number", raw.get("serial_number"));
         }
-        if (raw.containsKey("device_type")) {
+        if (raw.get("device_type") != null) {
             ordered.put("device_type", raw.get("device_type"));
         }
-        if (raw.containsKey("device_name")) {
+        if (raw.get("device_name") != null) {
             ordered.put("device_name", raw.get("device_name"));
         }
 
@@ -409,7 +409,8 @@ public class InfluxDbTelemetryService {
             if ("time".equals(key) || "channel".equals(key)
                     || "device".equals(key) || "publish_mode".equals(key)
                     || "serial_number".equals(key) || "device_type".equals(key)
-                    || "device_name".equals(key)) {
+                    || "device_name".equals(key)
+                    || entry.getValue() == null) {
                 continue;
             }
             remaining.put(key, entry.getValue());
