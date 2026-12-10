@@ -14,6 +14,16 @@ The app promises **data loss prevention** for telemetry and alerts. Treat it as 
 - Re-delivery must stay safe (idempotent): InfluxDB rows are keyed by table + tags + timestamp
   (a replay overwrites), Postgres alerts by `uq_alert_events_rule_asset_time`.
 
+## Machine security & external storage locations
+
+This machine enforces strict security rules. Distinguish clearly between files inside this workspace and anything outside it:
+
+- **Inside the current project folder (`c:\Users\thinhndd2\code\kepware\kepware`):** Creating and editing project files normally is allowed. Reuse existing workspace storage directories (`./alert-rules`, `./device-templates`, `./dead-letter/`, `docs/`, `infra/windows-server/`, `.agents/skills/`).
+- **Outside the current project folder (high-security host rule):**
+  - Always follow the user's existing storage locations on this machine for host-level services and data (Mosquitto `.conf`/`.db`, InfluxDB 3 data, PostgreSQL data, ThingWorx storage, Kepware Store & Forward disk buffer, external logs, etc.).
+  - **Never silently create, modify, or probe** any file, directory, config file, Windows Service, Windows Firewall rule, or host-level command outside the current project folder.
+  - Whenever proposing a new host-level location, configuration, or system change outside the project folder, **ask the user first** with the exact proposed path/action and wait for explicit approval.
+
 ## How telemetry is protected
 
 The MQTT broker is the durable buffer; the app acknowledges a message only after its data is stored.
@@ -95,6 +105,8 @@ these (see device-partitioned routing discussion in project history).
 - **On-demand skills** (read only when the task touches those subsystems):
   - [kepware-naming-and-provisioning](.agents/skills/kepware-naming-and-provisioning/SKILL.md) — Kepware naming/sanitization, CSV/JSON onboarding, templates, IoT Gateway provisioning, `KepwareClient`, OPC-UA.
   - [kepware-alerts-and-querying](.agents/skills/kepware-alerts-and-querying/SKILL.md) — `STRUCTURED`/MVEL rules, `SafeExpressionEngine`, CSV rule store/locking, alert evaluation, InfluxDB 3 & CSV export, `POST /api/sql/query`.
+  - [kepware-telemetry-durability](.agents/skills/kepware-telemetry-durability/SKILL.md) — No-data-loss hardening (alert outbox, InfluxDB alert batching, event-time snapshot cache, raw MQTT dead-letter), gap detection, and Pro/Con fault-injection testing.
+  - [kepware-thingworx-and-mqtt-bridge](.agents/skills/kepware-thingworx-and-mqtt-bridge/SKILL.md) — Kepware ThingWorx Native Interface (Disk S&F), ThingWorx DB outbox + overlap replay, Local Mosquitto persistence, and External Mosquitto TLS Pub/Sub bridge.
 - A deliberate shortcut gets a comment `shortcut: <the limit>, <when to upgrade>`.
 - `ddl-auto: update` manages the schema; a new unique constraint is silently skipped if existing rows
   violate it, so check for duplicates before deploying constraint changes.
