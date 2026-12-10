@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 
@@ -21,6 +22,7 @@ import com.fpt.kepware.dto.MqttClientRequest;
 import com.fpt.kepware.dto.PublishFormat;
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.dto.SignalRequest;
+import com.fpt.kepware.dto.onboarding.DeviceDeletionResult;
 import com.fpt.kepware.dto.onboarding.DeviceOnboardingRequest;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult.Action;
@@ -33,8 +35,10 @@ import com.fpt.kepware.entity.OnboardedMonitorEntity;
 import com.fpt.kepware.repository.OnboardedDeviceRepository;
 import com.fpt.kepware.service.ChannelService;
 import com.fpt.kepware.service.DeviceService;
+import com.fpt.kepware.service.DeviceSnapshotCache;
 import com.fpt.kepware.service.InfluxDbTelemetryService;
 import com.fpt.kepware.service.IotGatewayService;
+import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 import com.fpt.kepware.service.SignalService;
 import com.fpt.kepware.service.onboarding.DeviceTemplateCatalog.ResolvedDeviceSpec;
 import com.fpt.kepware.service.onboarding.DeviceTemplateCatalog.ResolvedMetric;
@@ -42,8 +46,10 @@ import com.fpt.kepware.service.onboarding.OnboardingCsvParser.ParseError;
 import com.fpt.kepware.service.onboarding.OnboardingCsvParser.ParseOutcome;
 import com.fpt.kepware.service.onboarding.OnboardingCsvParser.ParsedDeviceRow;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -73,6 +79,7 @@ public class DeviceOnboardingService {
     private final OnboardedDeviceRepository repository;
     private final DeviceRegistryCache registryCache;
     private final InfluxDbTelemetryService influxDbTelemetryService;
+    private final @Nullable DeviceSnapshotCache snapshotCache;
 
     public DeviceOnboardingService(
             OnboardingProperties props,
@@ -85,6 +92,23 @@ public class DeviceOnboardingService {
             OnboardedDeviceRepository repository,
             DeviceRegistryCache registryCache,
             InfluxDbTelemetryService influxDbTelemetryService) {
+        this(props, csvParser, templateCatalog, channelService, deviceService, signalService,
+                iotGatewayService, repository, registryCache, influxDbTelemetryService, null);
+    }
+
+    @Autowired
+    public DeviceOnboardingService(
+            OnboardingProperties props,
+            OnboardingCsvParser csvParser,
+            DeviceTemplateCatalog templateCatalog,
+            ChannelService channelService,
+            DeviceService deviceService,
+            SignalService signalService,
+            IotGatewayService iotGatewayService,
+            OnboardedDeviceRepository repository,
+            DeviceRegistryCache registryCache,
+            InfluxDbTelemetryService influxDbTelemetryService,
+            @Nullable DeviceSnapshotCache snapshotCache) {
         this.props = props;
         this.csvParser = csvParser;
         this.templateCatalog = templateCatalog;
@@ -95,6 +119,7 @@ public class DeviceOnboardingService {
         this.repository = repository;
         this.registryCache = registryCache;
         this.influxDbTelemetryService = influxDbTelemetryService;
+        this.snapshotCache = snapshotCache;
     }
 
     /**
@@ -196,6 +221,67 @@ public class DeviceOnboardingService {
 
     public OnboardedDeviceResponse getDeviceBySerial(String serialNumber) {
         return toResponse(findDeviceEntityOrThrow(serialNumber));
+    }
+
+    /**
+     * Removes an onboarded device from PostgreSQL and in-memory caches, and optionally deletes
+     * its Kepware IoT Gateway items and dedicated 1:1 channel (shared MQTT agents are left intact).
+     */
+    public DeviceDeletionResult deleteDevice(String serialNumber, boolean deleteFromKepware) {
+        OnboardedDeviceEntity entity = findDeviceEntityOrThrow(serialNumber);
+        List<String> deletedIotItems = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        boolean kepwareChannelDeleted = false;
+
+        if (deleteFromKepware) {
+            String mqttAgent = entity.getKepwareMqttAgent();
+            if (mqttAgent != null && !mqttAgent.isBlank()) {
+                for (OnboardedMonitorEntity monitor : entity.getMonitors()) {
+                    String itemName = resolveIotItemName(entity, monitor);
+                    if (deleteIfPresent(() -> iotGatewayService.deleteIotItem(
+                            MQTT_CLIENTS_COLLECTION, mqttAgent, itemName))) {
+                        deletedIotItems.add(itemName);
+                    } else {
+                        warnings.add("IoT item '" + itemName + "' was already absent in Kepware");
+                    }
+                }
+            }
+
+            if (deleteIfPresent(() -> channelService.deleteChannel(entity.getKepwareChannel()))) {
+                kepwareChannelDeleted = true;
+            } else {
+                warnings.add("Kepware channel '" + entity.getKepwareChannel() + "' was already absent in Kepware");
+            }
+        }
+
+        repository.delete(entity);
+
+        DeviceKey key = new DeviceKey(entity.getKepwareChannel(), entity.getKepwareDevice());
+        registryCache.unregister(key);
+        if (snapshotCache != null) {
+            snapshotCache.remove(key);
+        }
+
+        log.atInfo()
+                .addKeyValue("event", "device_onboarding_delete")
+                .addKeyValue("serialNumber", entity.getSerialNumber())
+                .addKeyValue("kepwareChannel", entity.getKepwareChannel())
+                .addKeyValue("deleteFromKepware", deleteFromKepware)
+                .addKeyValue("kepwareChannelDeleted", kepwareChannelDeleted)
+                .addKeyValue("deletedIotItems", deletedIotItems.size())
+                .log("Deleted onboarded device '{}'", entity.getSerialNumber());
+
+        return new DeviceDeletionResult(
+                entity.getSerialNumber(),
+                entity.getDeviceType(),
+                entity.getDeviceName(),
+                entity.getKepwareChannel(),
+                entity.getKepwareDevice(),
+                entity.getKepwareMqttAgent(),
+                deleteFromKepware,
+                kepwareChannelDeleted,
+                List.copyOf(deletedIotItems),
+                List.copyOf(warnings));
     }
 
     public List<Map<String, Object>> queryTelemetryBySerial(
@@ -639,12 +725,33 @@ public class DeviceOnboardingService {
         return mode == PublishMode.ON_CHANGE ? props.onChangeMqttAgentName() : props.cycleMqttAgentName();
     }
 
+    private boolean deleteIfPresent(Runnable deleter) {
+        try {
+            deleter.run();
+            return true;
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    private static String resolveIotItemName(OnboardedDeviceEntity entity, OnboardedMonitorEntity monitor) {
+        if (monitor.getKepwareIotItemName() != null && !monitor.getKepwareIotItemName().isBlank()) {
+            return monitor.getKepwareIotItemName();
+        }
+        String serverTag = entity.getKepwareChannel() + "." + entity.getKepwareDevice()
+                + "." + entity.getKepwareTagGroup() + "." + monitor.getKepwareTagName();
+        return IotGatewayService.iotItemName(serverTag);
+    }
+
     private OnboardedDeviceEntity findDeviceEntityOrThrow(String serialNumber) {
         if (serialNumber == null || serialNumber.isBlank()) {
             throw new IllegalArgumentException("serialNumber must not be blank");
         }
         return repository.findBySerialNumberIgnoreCase(serialNumber.trim())
-                .orElseThrow(() -> new IllegalArgumentException(
+                .orElseThrow(() -> new NoSuchElementException(
                         "Onboarded device not found for serialNumber='" + serialNumber + "'"));
     }
 

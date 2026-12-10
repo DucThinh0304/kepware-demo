@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kepware InfluxDB 3 Explorer</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=2" />
 </head>
 <body>
   <header class="topbar">
@@ -70,7 +70,10 @@
 
     <!-- Navigation Tabs -->
     <nav class="tabs" role="tablist" aria-label="Explorer sections">
-      <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="telemetry">
+      <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="onboarding">
+        Device Onboarding <span id="onboardedCountBadge" class="tab-badge">0</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="telemetry">
         Telemetry (InfluxDB 3)
       </button>
       <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="snapshots">
@@ -79,28 +82,106 @@
       <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="alerts">
         InfluxDB 3 Alerts
       </button>
-      <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="onboarding">
-        Device Onboarding <span id="onboardedCountBadge" class="tab-badge">0</span>
-      </button>
     </nav>
 
-    <!-- Tab 1: Telemetry -->
-    <section id="tab-telemetry" class="tab-panel active" role="tabpanel">
+    <!-- Tab 1: Device Onboarding (CSV Upload & Onboarded Devices) -->
+    <section id="tab-onboarding" class="tab-panel active" role="tabpanel">
+      <form id="onboardingUploadForm" class="card filter-card">
+        <div class="card-header">
+          <div>
+            <h2>Upload Device Onboarding CSV</h2>
+            <p class="card-sub">
+              Provide <span class="mono">device_type, serial_number, device_name, monitors</span> (see <span class="mono">sample-devices.csv</span> in the project folder).
+              Each <span class="mono">serial_number</span> maps 1:1 to a dedicated Kepware channel, and monitored metrics flow straight into InfluxDB 3.
+            </p>
+          </div>
+        </div>
+        <div class="onboarding-upload-row">
+          <label class="field onboarding-file-field">
+            <span>CSV File</span>
+            <input id="onboardingCsvFile" type="file" accept=".csv,text/csv" />
+          </label>
+          <div class="filter-actions">
+            <button id="previewOnboardingBtn" type="button" class="btn btn-secondary">Preview (Dry Run)</button>
+            <button id="importOnboardingBtn" type="submit" class="btn btn-primary">Import &amp; Provision</button>
+          </div>
+        </div>
+      </form>
+
+      <div id="onboardingError" class="error-banner hidden" role="alert"></div>
+      <div id="onboardingNotice" class="info-banner hidden" role="status"></div>
+
+      <section id="onboardingReportCard" class="card table-card hidden">
+        <div class="card-header">
+          <div class="table-title-row">
+            <h2 id="onboardingReportTitle">Import Report</h2>
+            <div id="onboardingSummaryPills" class="status-pills"></div>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table id="onboardingReportTable">
+            <thead>
+              <tr>
+                <th>Channel (Serial)</th>
+                <th>Device Type</th>
+                <th>Device Name</th>
+                <th>Action</th>
+                <th>Mode</th>
+                <th>Kepware Device</th>
+                <th>Monitors</th>
+                <th>Notes / Error</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card table-card">
+        <div class="card-header">
+          <div class="table-title-row">
+            <h2>Onboarded Devices</h2>
+            <span id="onboardedDevicesBadge" class="pill pill-neutral">0 devices</span>
+          </div>
+          <div class="table-tools">
+            <input id="onboardingQuickSearch" type="search" class="quick-search" placeholder="Filter by serial, name, type..." aria-label="Filter onboarded devices" />
+            <button id="refreshOnboardedBtn" type="button" class="btn btn-secondary btn-xs">Reload</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table id="onboardedDevicesTable">
+            <thead>
+              <tr>
+                <th>Channel (Serial)</th>
+                <th>Device Name</th>
+                <th>Device Type</th>
+                <th>Mode</th>
+                <th>Status</th>
+                <th>Monitored Metrics</th>
+                <th>Updated</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <div id="onboardedDevicesEmpty" class="empty-state hidden">No devices onboarded yet. Upload a CSV above to get started.</div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Tab 2: Telemetry -->
+    <section id="tab-telemetry" class="tab-panel hidden" role="tabpanel" hidden>
       <form id="telemetryFilterForm" class="card filter-card">
         <div class="filter-grid">
           <label class="field">
-            <span>Channel</span>
-            <input id="filterChannel" type="text" list="channelOptions" placeholder="All channels" autocomplete="off" />
+            <span>Channel / Serial</span>
+            <input id="filterChannel" type="text" list="channelOptions" placeholder="All channels / serials" autocomplete="off" />
             <datalist id="channelOptions"></datalist>
           </label>
           <label class="field">
             <span>Device</span>
             <input id="filterDevice" type="text" list="deviceOptions" placeholder="All devices" autocomplete="off" />
             <datalist id="deviceOptions"></datalist>
-          </label>
-          <label class="field">
-            <span>Serial Number</span>
-            <input id="filterSerial" type="text" placeholder="All serial numbers" autocomplete="off" />
           </label>
           <label class="field">
             <span>Device Type</span>
@@ -138,18 +219,18 @@
           </label>
           <label class="field field-wide">
             <span>CSV MVEL Filter (optional, applied on Export CSV)</span>
-            <input id="filterMvel" type="text" placeholder="e.g. RAMP > 50 &amp;&amp; SINE < 0" autocomplete="off" />
+            <input id="filterMvel" type="text" placeholder="e.g. temperature &gt; 80 &amp;&amp; pressure &gt; 50" autocomplete="off" />
           </label>
         </div>
 
         <div id="customWindowFields" class="custom-window hidden">
           <label class="field">
             <span>Start (UTC ISO-8601)</span>
-            <input id="filterStart" type="text" placeholder="2026-12-04T00:00:00Z" />
+            <input id="filterStart" type="text" placeholder="2026-12-08T00:00:00Z" />
           </label>
           <label class="field">
             <span>Stop (UTC ISO-8601, optional)</span>
-            <input id="filterStop" type="text" placeholder="2026-12-04T04:00:00Z" />
+            <input id="filterStop" type="text" placeholder="2026-12-08T04:00:00Z" />
           </label>
         </div>
 
@@ -203,8 +284,8 @@
       </section>
     </section>
 
-    <!-- Tab 2: Live Snapshots -->
-    <section id="tab-snapshots" class="tab-panel" role="tabpanel" hidden>
+    <!-- Tab 3: Live Snapshots -->
+    <section id="tab-snapshots" class="tab-panel hidden" role="tabpanel" hidden>
       <div class="section-bar">
         <div>
           <h2>Device Last-Known Snapshots</h2>
@@ -217,8 +298,8 @@
       <div id="snapshotsEmpty" class="card empty-state hidden">No live device snapshots cached yet.</div>
     </section>
 
-    <!-- Tab 3: InfluxDB 3 Alerts -->
-    <section id="tab-alerts" class="tab-panel" role="tabpanel" hidden>
+    <!-- Tab 4: InfluxDB 3 Alerts -->
+    <section id="tab-alerts" class="tab-panel hidden" role="tabpanel" hidden>
       <section class="kpi-grid kpi-grid-compact" aria-label="Alert engine metrics">
         <article class="kpi-card">
           <span class="kpi-label">Alerts Triggered</span>
@@ -241,8 +322,8 @@
       <form id="alertsFilterForm" class="card filter-card">
         <div class="filter-grid">
           <label class="field">
-            <span>Channel</span>
-            <input id="alertChannel" type="text" list="channelOptions" placeholder="All channels" autocomplete="off" />
+            <span>Channel / Serial</span>
+            <input id="alertChannel" type="text" list="channelOptions" placeholder="All channels / serials" autocomplete="off" />
           </label>
           <label class="field">
             <span>Device</span>
@@ -310,91 +391,8 @@
       </section>
     </section>
 
-    <!-- Tab 4: Device Onboarding (CSV Upload) -->
-    <section id="tab-onboarding" class="tab-panel" role="tabpanel" hidden>
-      <form id="onboardingUploadForm" class="card filter-card">
-        <div class="card-header">
-          <div>
-            <h2>Upload Device Onboarding CSV</h2>
-            <p class="card-sub">
-              Provide <span class="mono">device_type, serial_number, device_name, monitors</span> (see <span class="mono">sample-devices.csv</span> in the project folder).
-              Each <span class="mono">serial_number</span> maps 1:1 to a dedicated Kepware channel, and monitored metrics flow straight into InfluxDB 3.
-            </p>
-          </div>
-        </div>
-        <div class="onboarding-upload-row">
-          <label class="field onboarding-file-field">
-            <span>CSV File</span>
-            <input id="onboardingCsvFile" type="file" accept=".csv,text/csv" />
-          </label>
-          <div class="filter-actions">
-            <button id="previewOnboardingBtn" type="button" class="btn btn-secondary">Preview (Dry Run)</button>
-            <button id="importOnboardingBtn" type="submit" class="btn btn-primary">Import &amp; Provision</button>
-          </div>
-        </div>
-      </form>
-
-      <div id="onboardingError" class="error-banner hidden" role="alert"></div>
-
-      <section id="onboardingReportCard" class="card table-card hidden">
-        <div class="card-header">
-          <div class="table-title-row">
-            <h2 id="onboardingReportTitle">Import Report</h2>
-            <div id="onboardingSummaryPills" class="status-pills"></div>
-          </div>
-        </div>
-        <div class="table-scroll">
-          <table id="onboardingReportTable">
-            <thead>
-              <tr>
-                <th>Serial Number (Channel)</th>
-                <th>Device Type</th>
-                <th>Device Name</th>
-                <th>Action</th>
-                <th>Mode</th>
-                <th>Kepware Target</th>
-                <th>Monitors</th>
-                <th>Notes / Error</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="card table-card">
-        <div class="card-header">
-          <div class="table-title-row">
-            <h2>Onboarded Devices</h2>
-            <span id="onboardedDevicesBadge" class="pill pill-neutral">0 devices</span>
-          </div>
-          <div class="table-tools">
-            <input id="onboardingQuickSearch" type="search" class="quick-search" placeholder="Filter by serial, name, type..." aria-label="Filter onboarded devices" />
-            <button id="refreshOnboardedBtn" type="button" class="btn btn-secondary btn-xs">Reload</button>
-          </div>
-        </div>
-        <div class="table-scroll">
-          <table id="onboardedDevicesTable">
-            <thead>
-              <tr>
-                <th>Serial Number (Channel)</th>
-                <th>Device Name</th>
-                <th>Device Type</th>
-                <th>Mode</th>
-                <th>Status</th>
-                <th>Monitored Metrics</th>
-                <th>Updated</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-          <div id="onboardedDevicesEmpty" class="empty-state hidden">No devices onboarded yet. Upload a CSV above to get started.</div>
-        </div>
-      </section>
-    </section>
   </main>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=2"></script>
 </body>
 </html>

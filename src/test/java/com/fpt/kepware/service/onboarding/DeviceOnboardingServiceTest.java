@@ -1,8 +1,10 @@
 package com.fpt.kepware.service.onboarding;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -13,6 +15,8 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Set;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,6 +29,7 @@ import com.fpt.kepware.dto.IotItemRequest;
 import com.fpt.kepware.dto.MqttClientRequest;
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.dto.SignalRequest;
+import com.fpt.kepware.dto.onboarding.DeviceDeletionResult;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult.Action;
 import com.fpt.kepware.dto.onboarding.OnboardedDeviceStatus;
@@ -32,9 +37,11 @@ import com.fpt.kepware.dto.onboarding.OnboardingImportResponse;
 import com.fpt.kepware.repository.OnboardedDeviceRepository;
 import com.fpt.kepware.service.ChannelService;
 import com.fpt.kepware.service.DeviceService;
+import com.fpt.kepware.service.DeviceSnapshotCache;
 import com.fpt.kepware.service.InfluxDbTelemetryService;
 import com.fpt.kepware.service.IotGatewayService;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
+import com.fpt.kepware.service.KepwarePayloadParser.TagReading;
 import com.fpt.kepware.service.SignalService;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -59,6 +66,7 @@ class DeviceOnboardingServiceTest {
     private SignalService signalService;
     private IotGatewayService iotGatewayService;
     private DeviceRegistryCache registryCache;
+    private DeviceSnapshotCache snapshotCache;
     private DeviceOnboardingService service;
 
     private final Set<String> kepwareChannels = new HashSet<>();
@@ -102,6 +110,7 @@ class DeviceOnboardingServiceTest {
         catalog.loadTemplates();
 
         registryCache = new DeviceRegistryCache(repository);
+        snapshotCache = new DeviceSnapshotCache();
         service = new DeviceOnboardingService(
                 props,
                 new OnboardingCsvParser(),
@@ -112,7 +121,8 @@ class DeviceOnboardingServiceTest {
                 iotGatewayService,
                 repository,
                 registryCache,
-                influxDb);
+                influxDb,
+                snapshotCache);
     }
 
     @Test
@@ -212,6 +222,69 @@ class DeviceOnboardingServiceTest {
         assertThat(service.getDeviceBySerial("SN-PUMP-OK").status()).isEqualTo(OnboardedDeviceStatus.PROVISIONED);
     }
 
+    @Test
+    void deletesOnboardedDeviceFromKepwareDbAndCachesWhileKeepingSharedMqttAgent() throws Exception {
+        String csv = """
+                device_type,serial_number,device_name,monitors,publish_mode
+                Pump,SN-PUMP-101,Pump Alpha,"temperature;pressure",CYCLE
+                Pump,SN-PUMP-202,Pump Beta,"temperature",CYCLE
+                Pump,SN-PUMP-303,Pump Gamma,"temperature",CYCLE
+                """;
+        service.importCsv(new StringReader(csv), false);
+
+        DeviceKey pump1Key = new DeviceKey("SN-PUMP-101", "Pump_Alpha");
+        DeviceKey pump2Key = new DeviceKey("SN-PUMP-202", "Pump_Beta");
+        snapshotCache.mergeAndGetSnapshot(
+                pump1Key, List.of(new TagReading("temperature", 55.0, true, 1_700_000_000_000L)), 1_700_000_000_000L);
+        snapshotCache.mergeAndGetSnapshot(
+                pump2Key, List.of(new TagReading("temperature", 60.0, true, 1_700_000_000_000L)), 1_700_000_000_000L);
+
+        // 1. Full delete (deleteFromKepware=true): deletes IoT items + 1:1 channel, leaves shared MQTT agent intact
+        DeviceDeletionResult deleted = service.deleteDevice("sn-pump-101", true);
+        assertThat(deleted.serialNumber()).isEqualTo("SN-PUMP-101");
+        assertThat(deleted.kepwareChannel()).isEqualTo("SN-PUMP-101");
+        assertThat(deleted.kepwareDevice()).isEqualTo("Pump_Alpha");
+        assertThat(deleted.deleteFromKepware()).isTrue();
+        assertThat(deleted.kepwareChannelDeleted()).isTrue();
+        assertThat(deleted.deletedIotItems()).containsExactlyInAnyOrder(
+                "SN-PUMP-101_Pump_Alpha_Monitored_temperature",
+                "SN-PUMP-101_Pump_Alpha_Monitored_pressure");
+        assertThat(deleted.warnings()).isEmpty();
+
+        assertThat(kepwareChannels).doesNotContain("SN-PUMP-101");
+        assertThat(kepwareItems).noneMatch(item -> item.contains("SN-PUMP-101"));
+        assertThat(kepwareAgents).contains("AutoMqttCycle");
+        verify(iotGatewayService, never()).deleteMqttClient(any());
+        assertThat(repository.findBySerialNumberIgnoreCase("SN-PUMP-101")).isEmpty();
+        assertThat(registryCache.findByDeviceKey(pump1Key)).isEmpty();
+        assertThat(snapshotCache.getSnapshot(pump1Key)).isEmpty();
+
+        // 2. Tolerates already-missing Kepware objects (404)
+        kepwareChannels.remove("SN-PUMP-202");
+        kepwareItems.remove("AutoMqttCycle:SN-PUMP-202_Pump_Beta_Monitored_temperature");
+        DeviceDeletionResult missingInKepware = service.deleteDevice("SN-PUMP-202", true);
+        assertThat(missingInKepware.kepwareChannelDeleted()).isFalse();
+        assertThat(missingInKepware.deletedIotItems()).isEmpty();
+        assertThat(missingInKepware.warnings()).hasSize(2);
+        assertThat(repository.findBySerialNumberIgnoreCase("SN-PUMP-202")).isEmpty();
+        assertThat(registryCache.findByDeviceKey(pump2Key)).isEmpty();
+        assertThat(snapshotCache.getSnapshot(pump2Key)).isEmpty();
+
+        // 3. DB-only delete (deleteFromKepware=false) leaves Kepware objects untouched
+        DeviceDeletionResult dbOnly = service.deleteDevice("SN-PUMP-303", false);
+        assertThat(dbOnly.deleteFromKepware()).isFalse();
+        assertThat(dbOnly.kepwareChannelDeleted()).isFalse();
+        assertThat(dbOnly.deletedIotItems()).isEmpty();
+        assertThat(kepwareChannels).contains("SN-PUMP-303");
+        assertThat(kepwareItems).contains("AutoMqttCycle:SN-PUMP-303_Pump_Gamma_Monitored_temperature");
+        assertThat(repository.findBySerialNumberIgnoreCase("SN-PUMP-303")).isEmpty();
+
+        // 4. Unknown serialNumber throws NoSuchElementException
+        assertThatThrownBy(() -> service.deleteDevice("SN-UNKNOWN", true))
+                .isInstanceOf(NoSuchElementException.class)
+                .hasMessageContaining("SN-UNKNOWN");
+    }
+
     private void stubInMemoryKepware() {
         when(channelService.getChannel(any())).thenAnswer(inv -> {
             String ch = inv.getArgument(0);
@@ -225,6 +298,13 @@ class DeviceOnboardingServiceTest {
             kepwareChannels.add(req.name());
             return new ChannelCreationResponse("ok", req.name(), req);
         });
+        doAnswer(inv -> {
+            String ch = inv.getArgument(0);
+            if (!kepwareChannels.remove(ch)) {
+                throw notFound();
+            }
+            return null;
+        }).when(channelService).deleteChannel(any());
 
         when(deviceService.getDevice(any(), any())).thenAnswer(inv -> {
             String key = inv.getArgument(0) + "." + inv.getArgument(1);
@@ -295,6 +375,15 @@ class DeviceOnboardingServiceTest {
             kepwareItems.add(key);
             return key;
         });
+        doAnswer(inv -> {
+            String agent = inv.getArgument(1);
+            String itemName = inv.getArgument(2);
+            String key = agent + ":" + itemName;
+            if (!kepwareItems.remove(key)) {
+                throw notFound();
+            }
+            return null;
+        }).when(iotGatewayService).deleteIotItem(eq("mqtt_clients"), any(), any());
     }
 
     private static RestClientResponseException notFound() {

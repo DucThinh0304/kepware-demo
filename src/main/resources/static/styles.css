@@ -73,7 +73,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.hidden {
+.hidden,
+[hidden] {
   display: none !important;
 }
 
@@ -285,6 +286,11 @@ body {
   gap: 16px;
 }
 
+.tab-panel[hidden],
+.tab-panel:not(.active) {
+  display: none;
+}
+
 /* Forms & Inputs */
 .filter-card {
   display: flex;
@@ -366,6 +372,11 @@ select:focus {
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .btn-xs {
   height: 26px;
   padding: 0 10px;
@@ -401,6 +412,17 @@ select:focus {
 .btn-ghost:hover {
   background: var(--surface-alt);
   color: var(--text);
+}
+
+.btn-danger {
+  background: var(--err-bg);
+  color: var(--err-text);
+  border-color: var(--err-border);
+}
+
+.btn-danger:hover {
+  background: var(--err-border);
+  border-color: var(--err-text);
 }
 
 /* Pills & Badges */
@@ -458,13 +480,22 @@ select:focus {
   border-color: var(--border);
 }
 
-/* Error Banner */
+/* Error & Info Banners */
 .error-banner {
   padding: 10px 14px;
   border-radius: 8px;
   background: var(--err-bg);
   border: 1px solid var(--err-border);
   color: var(--err-text);
+  font-size: 13px;
+}
+
+.info-banner {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+  color: var(--ok-text);
   font-size: 13px;
 }
 

@@ -13,6 +13,7 @@ import java.util.Map;
 
 import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.dto.onboarding.BatchDeviceOnboardingRequest;
+import com.fpt.kepware.dto.onboarding.DeviceDeletionResult;
 import com.fpt.kepware.dto.onboarding.DeviceOnboardingRequest;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult;
 import com.fpt.kepware.dto.onboarding.DeviceTemplate;
@@ -28,6 +29,7 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -111,6 +113,17 @@ public class OnboardingController {
     @GetMapping("/devices/{serialNumber}")
     public OnboardedDeviceResponse getDevice(@PathVariable String serialNumber) {
         return onboardingService.getDeviceBySerial(serialNumber);
+    }
+
+    /**
+     * Deletes an onboarded device from PostgreSQL and in-memory caches, and by default
+     * removes its Kepware IoT Gateway items and dedicated 1:1 channel (leaving shared MQTT agents intact).
+     */
+    @DeleteMapping("/devices/{serialNumber}")
+    public DeviceDeletionResult deleteDevice(
+            @PathVariable String serialNumber,
+            @RequestParam(defaultValue = "true") boolean deleteFromKepware) {
+        return onboardingService.deleteDevice(serialNumber, deleteFromKepware);
     }
 
     /** Queries InfluxDB 3 telemetry rows directly by device serial number. */

@@ -102,6 +102,12 @@ public class DeviceSnapshotCache {
                 .toList();
     }
 
+    public void remove(DeviceKey key) {
+        if (key != null) {
+            states.remove(key);
+        }
+    }
+
     public void clear() {
         states.clear();
     }

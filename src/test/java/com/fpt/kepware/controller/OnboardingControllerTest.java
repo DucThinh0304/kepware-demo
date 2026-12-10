@@ -6,7 +6,9 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -18,10 +20,12 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fpt.kepware.config.OnboardingProperties;
 import com.fpt.kepware.dto.PublishMode;
+import com.fpt.kepware.dto.onboarding.DeviceDeletionResult;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult.Action;
 import com.fpt.kepware.dto.onboarding.OnboardedDeviceResponse;
@@ -139,5 +143,38 @@ class OnboardingControllerTest {
         mockMvc.perform(multipart("/api/onboarding/import").file(empty))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void deletesOnboardedDeviceAndMapsNotFoundTo404() throws Exception {
+        DeviceDeletionResult deleted = new DeviceDeletionResult(
+                "SN-PUMP-001", "Pump", "Cooling Pump", "SN-PUMP-001", "Cooling_Pump",
+                "AutoMqttCycle", true, true,
+                List.of("SN-PUMP-001_Cooling_Pump_Monitored_temperature"), List.of());
+        when(onboardingService.deleteDevice("SN-PUMP-001", true)).thenReturn(deleted);
+        when(onboardingService.deleteDevice("SN-PUMP-001", false)).thenReturn(new DeviceDeletionResult(
+                "SN-PUMP-001", "Pump", "Cooling Pump", "SN-PUMP-001", "Cooling_Pump",
+                "AutoMqttCycle", false, false, List.of(), List.of()));
+        when(onboardingService.deleteDevice("UNKNOWN", true))
+                .thenThrow(new NoSuchElementException("Onboarded device not found for serialNumber='UNKNOWN'"));
+
+        mockMvc.perform(delete("/api/onboarding/devices/SN-PUMP-001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.serialNumber").value("SN-PUMP-001"))
+                .andExpect(jsonPath("$.deleteFromKepware").value(true))
+                .andExpect(jsonPath("$.kepwareChannelDeleted").value(true))
+                .andExpect(jsonPath("$.deletedIotItems[0]").value("SN-PUMP-001_Cooling_Pump_Monitored_temperature"));
+
+        mockMvc.perform(delete("/api/onboarding/devices/SN-PUMP-001").param("deleteFromKepware", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deleteFromKepware").value(false))
+                .andExpect(jsonPath("$.kepwareChannelDeleted").value(false));
+
+        verify(onboardingService).deleteDevice("SN-PUMP-001", true);
+        verify(onboardingService).deleteDevice("SN-PUMP-001", false);
+
+        mockMvc.perform(delete("/api/onboarding/devices/UNKNOWN"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
     }
 }

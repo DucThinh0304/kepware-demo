@@ -2,8 +2,9 @@
   "use strict";
 
   const FIXED_TELEMETRY_COLS = [
-    "time", "channel", "device", "publish_mode", "serial_number", "device_type", "device_name"
+    "time", "channel", "device", "publish_mode", "device_type", "device_name"
   ];
+  const HIDDEN_TELEMETRY_COLS = new Set(["serial_number"]);
   const FIXED_ALERT_COLS = ["time", "channel", "device", "rule_name", "severity", "status", "message", "publish_mode"];
   const CHART_PALETTE = [
     "#2563eb", "#059669", "#d97706", "#dc2626", "#7c3aed",
@@ -12,7 +13,7 @@
   const THEME_STORAGE_KEY = "kepware_explorer_theme";
 
   const state = {
-    activeTab: "telemetry",
+    activeTab: "onboarding",
     telemetryRows: [],
     alertRows: [],
     snapshots: [],
@@ -57,7 +58,6 @@
     telemetryFilterForm: document.getElementById("telemetryFilterForm"),
     filterChannel: document.getElementById("filterChannel"),
     filterDevice: document.getElementById("filterDevice"),
-    filterSerial: document.getElementById("filterSerial"),
     filterDeviceType: document.getElementById("filterDeviceType"),
     filterMode: document.getElementById("filterMode"),
     filterRange: document.getElementById("filterRange"),
@@ -111,6 +111,7 @@
     previewOnboardingBtn: document.getElementById("previewOnboardingBtn"),
     importOnboardingBtn: document.getElementById("importOnboardingBtn"),
     onboardingError: document.getElementById("onboardingError"),
+    onboardingNotice: document.getElementById("onboardingNotice"),
     onboardingReportCard: document.getElementById("onboardingReportCard"),
     onboardingReportTitle: document.getElementById("onboardingReportTitle"),
     onboardingSummaryPills: document.getElementById("onboardingSummaryPills"),
@@ -131,8 +132,11 @@
       .replace(/'/g, "&#39;");
   }
 
-  async function fetchJson(url) {
-    const response = await fetch(url, { headers: { Accept: "application/json" } });
+  async function fetchJson(url, options = {}) {
+    const response = await fetch(url, {
+      ...options,
+      headers: { Accept: "application/json", ...(options.headers || {}) }
+    });
     const rawText = await response.text();
     let payload = null;
     if (rawText) {
@@ -264,7 +268,6 @@
     const params = new URLSearchParams();
     const channel = els.filterChannel.value.trim();
     const device = els.filterDevice.value.trim();
-    const serialNumber = els.filterSerial ? els.filterSerial.value.trim() : "";
     const deviceType = els.filterDeviceType ? els.filterDeviceType.value.trim() : "";
     const mode = els.filterMode.value;
     const range = els.filterRange.value;
@@ -272,7 +275,6 @@
 
     if (channel) params.set("channel", channel);
     if (device) params.set("device", device);
-    if (serialNumber) params.set("serialNumber", serialNumber);
     if (deviceType) params.set("deviceType", deviceType);
     if (mode) params.set("mode", mode);
 
@@ -317,7 +319,7 @@
     const numericSet = new Set();
     for (const row of rows) {
       for (const [key, value] of Object.entries(row)) {
-        if (FIXED_TELEMETRY_COLS.includes(key)) continue;
+        if (FIXED_TELEMETRY_COLS.includes(key) || HIDDEN_TELEMETRY_COLS.has(key)) continue;
         if (typeof value === "number" && Number.isFinite(value)) {
           numericSet.add(key);
         }
@@ -367,11 +369,12 @@
     return val !== null && val !== undefined && val !== "";
   }
 
-  function collectColumns(rows, fixedOrder) {
+  function collectColumns(rows, fixedOrder, hiddenCols = null) {
     const present = new Set();
     const populated = new Set();
     for (const row of rows) {
       for (const [k, v] of Object.entries(row)) {
+        if (hiddenCols && hiddenCols.has(k)) continue;
         present.add(k);
         if (hasDisplayValue(v)) {
           populated.add(k);
@@ -423,7 +426,7 @@
     );
   }
 
-  function renderDynamicTable({ rows, fixedOrder, tableEl, emptyEl, badgeEl, searchText }) {
+  function renderDynamicTable({ rows, fixedOrder, hiddenCols = null, tableEl, emptyEl, badgeEl, searchText }) {
     const filtered = filterRowsBySearch(rows, searchText);
     const total = rows.length;
     badgeEl.textContent = filtered.length === total ? `${total} rows` : `${filtered.length} / ${total} rows`;
@@ -439,7 +442,7 @@
     }
 
     emptyEl.classList.add("hidden");
-    const cols = collectColumns(filtered, fixedOrder);
+    const cols = collectColumns(filtered, fixedOrder, hiddenCols);
 
     thead.innerHTML = `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
     tbody.innerHTML = filtered
@@ -460,6 +463,7 @@
     renderDynamicTable({
       rows: state.telemetryRows,
       fixedOrder: FIXED_TELEMETRY_COLS,
+      hiddenCols: HIDDEN_TELEMETRY_COLS,
       tableEl: els.telemetryTable,
       emptyEl: els.telemetryEmpty,
       badgeEl: els.telemetryRowBadge,
@@ -826,11 +830,12 @@
     Object.entries(els.tabPanels).forEach(([name, panel]) => {
       const active = name === tabName;
       panel.classList.toggle("active", active);
+      panel.classList.toggle("hidden", !active);
       panel.hidden = !active;
     });
 
     if (tabName === "telemetry") {
-      renderChart();
+      loadTelemetry();
     } else if (tabName === "snapshots") {
       loadSnapshots();
     } else if (tabName === "alerts") {
@@ -848,6 +853,9 @@
       if (els.onboardedCountBadge) {
         els.onboardedCountBadge.textContent = String(state.onboardedDevices.length);
       }
+      registerSuggestions(
+        state.onboardedDevices.map((d) => ({ channel: d.kepwareChannel, device: d.kepwareDevice }))
+      );
       renderOnboardedDevices();
     } catch (err) {
       showError(els.onboardingError, err);
@@ -892,10 +900,15 @@
             <td class="mono" title="${escapeHtml(ts.title)}">${escapeHtml(ts.display)}</td>
             <td class="onboarding-actions-cell">
               <button type="button" class="btn btn-secondary btn-xs view-onboarded-btn"
+                title="View Telemetry"
                 data-serial="${escapeHtml(d.serialNumber)}"
                 data-channel="${escapeHtml(d.kepwareChannel)}"
-                data-device="${escapeHtml(d.kepwareDevice)}">View Telemetry</button>
+                data-device="${escapeHtml(d.kepwareDevice)}">Telemetry</button>
               <a class="btn btn-ghost btn-xs" href="/api/onboarding/devices/${encodeURIComponent(d.serialNumber)}/export/csv">CSV</a>
+              <button type="button" class="btn btn-danger btn-xs delete-onboarded-btn"
+                data-serial="${escapeHtml(d.serialNumber)}"
+                data-name="${escapeHtml(d.deviceName || d.serialNumber)}"
+                data-channel="${escapeHtml(d.kepwareChannel || "")}">Delete</button>
             </td>
           </tr>
         `;
@@ -903,8 +916,54 @@
       .join("");
   }
 
+  async function deleteOnboardedDevice(serialNumber, deviceName, channel, triggerBtn) {
+    const label = deviceName && deviceName !== serialNumber
+      ? `${deviceName} (${serialNumber})`
+      : serialNumber;
+    const confirmed = window.confirm(
+      `Delete onboarded device "${label}"?\n\n`
+      + `This will remove its Kepware IoT Gateway items, its dedicated channel (${channel || serialNumber}), `
+      + "and the onboarding registry record. Historical telemetry in InfluxDB 3 will be kept."
+    );
+    if (!confirmed) return;
+
+    clearError(els.onboardingError);
+    if (els.onboardingNotice) clearError(els.onboardingNotice);
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Deleting...";
+    }
+    try {
+      const result = await fetchJson(
+        `/api/onboarding/devices/${encodeURIComponent(serialNumber)}?deleteFromKepware=true`,
+        { method: "DELETE" }
+      );
+      if (els.onboardingNotice) {
+        const itemCount = Array.isArray(result.deletedIotItems) ? result.deletedIotItems.length : 0;
+        const channelNote = result.kepwareChannelDeleted
+          ? `channel ${result.kepwareChannel} deleted`
+          : `channel ${result.kepwareChannel} was already absent`;
+        const warnText = Array.isArray(result.warnings) && result.warnings.length > 0
+          ? ` (${result.warnings.join("; ")})`
+          : "";
+        els.onboardingNotice.textContent =
+          `Deleted ${result.serialNumber}: removed ${itemCount} IoT item(s), ${channelNote}${warnText}.`;
+        els.onboardingNotice.classList.remove("hidden");
+      }
+      await loadOnboardedDevices();
+      loadStatus();
+    } catch (err) {
+      showError(els.onboardingError, err);
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = "Delete";
+      }
+    }
+  }
+
   async function submitOnboardingCsv(dryRun) {
     clearError(els.onboardingError);
+    if (els.onboardingNotice) clearError(els.onboardingNotice);
     const file = els.onboardingCsvFile && els.onboardingCsvFile.files && els.onboardingCsvFile.files[0];
     if (!file) {
       showError(els.onboardingError, "Please choose a CSV file to upload.");
@@ -976,7 +1035,7 @@
           ...(r.monitorsCreated || []).map((m) => `+${m}`),
           ...(r.monitorsExisting || [])
         ];
-        const target = r.kepwareChannel ? `${r.kepwareChannel}.${r.kepwareDevice || ""}` : "--";
+        const target = r.kepwareDevice || "--";
         const notes = [
           r.error ? `ERROR: ${r.error}` : null,
           ...(r.warnings || []).map((w) => `WARN: ${w}`)
@@ -1120,7 +1179,6 @@
       els.filterChannel.value = btn.dataset.channel || "";
       els.filterDevice.value = btn.dataset.device || "";
       switchTab("telemetry");
-      loadTelemetry();
     });
 
     els.alertsFilterForm.addEventListener("submit", (e) => {
@@ -1145,14 +1203,23 @@
       els.refreshOnboardedBtn.addEventListener("click", loadOnboardedDevices);
       els.onboardingQuickSearch.addEventListener("input", renderOnboardedDevices);
       els.onboardedDevicesTable.addEventListener("click", (e) => {
-        const btn = e.target.closest(".view-onboarded-btn");
-        if (!btn) return;
-        els.filterChannel.value = btn.dataset.channel || "";
-        els.filterDevice.value = btn.dataset.device || "";
-        if (els.filterSerial) els.filterSerial.value = "";
-        if (els.filterDeviceType) els.filterDeviceType.value = "";
-        switchTab("telemetry");
-        loadTelemetry();
+        const viewBtn = e.target.closest(".view-onboarded-btn");
+        if (viewBtn) {
+          els.filterChannel.value = viewBtn.dataset.channel || "";
+          els.filterDevice.value = viewBtn.dataset.device || "";
+          if (els.filterDeviceType) els.filterDeviceType.value = "";
+          switchTab("telemetry");
+          return;
+        }
+        const deleteBtn = e.target.closest(".delete-onboarded-btn");
+        if (deleteBtn) {
+          deleteOnboardedDevice(
+            deleteBtn.dataset.serial,
+            deleteBtn.dataset.name,
+            deleteBtn.dataset.channel,
+            deleteBtn
+          );
+        }
       });
     }
 
@@ -1177,7 +1244,6 @@
     applyTheme(savedTheme);
     bindEvents();
     refreshActiveView();
-    loadOnboardedDevices();
   }
 
   init();

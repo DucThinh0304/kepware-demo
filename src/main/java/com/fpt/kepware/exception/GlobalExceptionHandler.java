@@ -3,6 +3,7 @@ package com.fpt.kepware.exception;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 import com.fpt.kepware.config.CorrelationIdFilter;
 import com.fpt.kepware.dto.ApiError;
@@ -41,6 +42,16 @@ public class GlobalExceptionHandler {
                 .addKeyValue("error", e.getMessage())
                 .log("Invalid request received");
         return build(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", e.getMessage(), request, null);
+    }
+
+    @ExceptionHandler(NoSuchElementException.class)
+    public ResponseEntity<ApiError> handleNotFound(NoSuchElementException e, HttpServletRequest request) {
+        log.atWarn()
+                .addKeyValue("event", "api_resource_not_found")
+                .addKeyValue("path", pathOf(request))
+                .addKeyValue("error", e.getMessage())
+                .log("Requested resource not found");
+        return build(HttpStatus.NOT_FOUND, "NOT_FOUND", e.getMessage(), request, null);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

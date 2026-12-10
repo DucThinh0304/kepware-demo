@@ -700,3 +700,24 @@ POST {{app}}/api/alert-rules/reload
 
 ### 8.10 Confirm the hand edit is live
 GET {{app}}/api/alert-rules/{{sharedRuleId}}
+
+
+### ============================================================
+### FLOW 9: Decommission / delete an onboarded device
+### Removes the device's Kepware IoT Gateway items, its dedicated 1:1 channel,
+### its PostgreSQL onboarding record, and its in-memory caches.
+### Shared MQTT client agents (AutoMqttCycle / AutoMqttOnChange) and historical
+### InfluxDB telemetry / PostgreSQL alert events are kept.
+### ============================================================
+
+### 9.1 Full decommission: delete from Kepware + Postgres + caches (deleteFromKepware=true by default)
+DELETE {{app}}/api/onboarding/devices/SN-PUMP-001
+
+### 9.2 DB-only cleanup: remove from Postgres + caches, keep Kepware channel/tags untouched
+DELETE {{app}}/api/onboarding/devices/SN-CNC-001?deleteFromKepware=false
+
+### 9.3 Verify the deleted device now returns 404 NOT_FOUND
+GET {{app}}/api/onboarding/devices/SN-PUMP-001
+
+### 9.4 List remaining onboarded devices
+GET {{app}}/api/onboarding/devices

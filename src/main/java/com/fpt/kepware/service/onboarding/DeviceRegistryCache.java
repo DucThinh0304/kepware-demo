@@ -89,6 +89,12 @@ public class DeviceRegistryCache {
         return Optional.ofNullable(byDeviceKey.get(key));
     }
 
+    public void unregister(DeviceKey key) {
+        if (key != null) {
+            byDeviceKey.remove(key);
+        }
+    }
+
     public int size() {
         return byDeviceKey.size();
     }

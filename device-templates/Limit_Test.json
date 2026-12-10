@@ -1,0 +1,112 @@
+{
+  "deviceType" : "Limit_Test",
+  "description" : "Limit test Simulator profile (10 continuously changing tags)",
+  "driver" : "Simulator",
+  "deviceModel" : 0,
+  "requiresDeviceAddress" : false,
+  "defaultTagGroup" : "Monitored",
+  "defaultPublishMode" : "CYCLE",
+  "defaultScanRateMs" : 1000,
+  "metrics" : {
+    "metric_01" : {
+      "tagName" : "metric_01",
+      "address" : "RAMP(100,10,100010,1.0)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 1"
+    },
+    "metric_02" : {
+      "tagName" : "metric_02",
+      "address" : "RANDOM(100,20,1020)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 2"
+    },
+    "metric_03" : {
+      "tagName" : "metric_03",
+      "address" : "RAMP(100,30,100030,2.0)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 3"
+    },
+    "metric_04" : {
+      "tagName" : "metric_04",
+      "address" : "RANDOM(100,40,1040)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 4"
+    },
+    "metric_05" : {
+      "tagName" : "metric_05",
+      "address" : "RAMP(100,50,100050,0.5)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 5"
+    },
+    "metric_06" : {
+      "tagName" : "metric_06",
+      "address" : "RANDOM(100,60,1060)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 6"
+    },
+    "metric_07" : {
+      "tagName" : "metric_07",
+      "address" : "RAMP(100,70,100070,1.5)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 7"
+    },
+    "metric_08" : {
+      "tagName" : "metric_08",
+      "address" : "RANDOM(100,80,1080)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 8"
+    },
+    "metric_09" : {
+      "tagName" : "metric_09",
+      "address" : "RAMP(100,90,100090,2.5)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 9"
+    },
+    "metric_10" : {
+      "tagName" : "metric_10",
+      "address" : "RANDOM(100,100,1100)",
+      "dataType" : 8,
+      "readWriteAccess" : 1,
+      "scanRateMs" : 1000,
+      "deadbandPercent" : 0.0,
+      "unit" : "val",
+      "description" : "Limit test Simulator signal 10"
+    }
+  }
+}
