@@ -47,9 +47,11 @@ IoT item names come from the tag: `Channel1.Asset001.Temp` becomes `Channel1_Ass
 ## How Requests Flow
 
 ```text
-Config CRUD:  Controller -> Service -> KepwareClient -> Kepware Config API (:57512)
-Telemetry:    Kepware IoT Gateway -> Mosquitto (:1883) -> MqttSubscriberService -> DeviceSnapshotCache -> InfluxDB 3 Core (:8181)
-Read/Export:  TelemetryController -> InfluxDbTelemetryService (SQL over Arrow Flight) -> JSON or CsvExportService (UTF-8 CSV)
+Config CRUD:  Controller -> Service -> Caffeine Cache -> KepwareClient (RetryTemplate) -> Kepware Config API (:57512)
+Onboarding:   OnboardingController -> DeviceOnboardingService -> Kepware Config API + PostgreSQL + DeviceRegistryCache
+Telemetry:    Kepware / ThingWorx -> Mosquitto (:1883) -> MqttSubscriberService (manual acks) -> TelemetryProcessingService (raw DLQ) -> DeviceSnapshotCache -> BatchWriter -> InfluxDB 3 (:8181) / telemetry.lp
+Alerts:       TelemetryProcessingService -> AlertEvaluationService (MVEL sandbox + stale guard) -> AlertStorageDispatcher -> PostgreSQL (alert_events + AlertDiskSpool/alert_outbox) & BatchWriter -> InfluxDB 3 (asset_alerts / alerts.lp)
+Read/Query:   TelemetryController / SqlQueryController (/api/sql/query) / DeadLetterController (/api/dlq) -> InfluxDB 3 / PostgreSQL / CsvFilterService / CsvExportService
 ```
 
 - `KepwareClient` executes all Configuration API calls (`get`, `list`, `create`, `update`, `delete`) with exponential-backoff retry on transient socket drops / `5xx` (never retrying `4xx`).
@@ -109,5 +111,5 @@ Environmental_Sensor,SN-ENV-001,Cleanroom Sensor North,"temperature;humidity;co2
 
 - [sample-devices.csv](sample-devices.csv) — Ready-to-upload sample CSV for zero-config device onboarding
 - [docs/data-durability.md](docs/data-durability.md) — no-data-loss setup: Kepware QoS, Mosquitto config, failure matrix, acceptance test
-- [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md) — Mermaid sequence diagrams (+ [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg))
+- [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md) — Current system architecture & Mermaid flow diagrams (+ legacy [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg))
 - [test.http](test.http) — Ready-to-run HTTP requests for every endpoint

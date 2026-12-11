@@ -58,6 +58,7 @@ influxdb:
 telemetry:
   expected-tags-per-device: 10
   require-complete-snapshot: true
+  raw-dead-letter-file: "${RAW_MQTT_DEAD_LETTER_FILE:./dead-letter/raw-mqtt.log}"
 
 opcua:
   enabled: true
@@ -86,6 +87,8 @@ alerts:
     postgres-alerts-enabled: true
     influxdb-alerts-enabled: true
     influxdb-table: "asset_alerts"
+    postgres-outbox-file: "${ALERTS_OUTBOX_FILE:./dead-letter/alerts-outbox.jsonl}"
+    influx-dead-letter-file: "${INFLUXDB3_ALERTS_DEAD_LETTER_FILE:./dead-letter/alerts.lp}"
 
 onboarding:
   templates-directory: "${DEVICE_TEMPLATES_DIR:./device-templates}"

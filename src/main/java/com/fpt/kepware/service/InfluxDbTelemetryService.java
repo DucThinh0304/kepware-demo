@@ -172,7 +172,7 @@ public class InfluxDbTelemetryService {
         }
     }
 
-    static boolean isRejectedData(Throwable e) {
+    public static boolean isRejectedData(Throwable e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof InfluxDBApiHttpException http) {
                 int code = http.statusCode();

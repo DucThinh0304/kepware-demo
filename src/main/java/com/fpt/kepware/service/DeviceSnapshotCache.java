@@ -2,6 +2,7 @@ package com.fpt.kepware.service;
 
 import java.time.Instant;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,23 +20,33 @@ import com.fpt.kepware.service.KepwarePayloadParser.TagReading;
 import org.springframework.stereotype.Component;
 
 /**
- * Thread-safe Last-Known-Value (LKV) snapshot cache per device.
+ * Thread-safe Last-Known-Value (LKV) snapshot cache per device with newest-wins event-time ordering.
  *
- * In Kepware ON_CHANGE mode, MQTT payloads only contain the tag(s) that changed.
+ * <p>In Kepware ON_CHANGE mode, MQTT payloads only contain the tag(s) that changed.
  * Merging incoming readings into this cache ensures every InfluxDB data point
- * contains the full set of tags (e.g., all 10 tags) for that device.
+ * contains the full set of tags for that device, while per-tag event timestamps
+ * prevent older replayed messages from overwriting newer live values.
  */
 @Component
 public class DeviceSnapshotCache {
 
     private static final class DeviceState {
         private final Map<String, Object> tags = new TreeMap<>();
+        private final Map<String, Long> tagTimestamps = new HashMap<>();
         private final Set<String> badQualityTags = new TreeSet<>();
         private Instant lastUpdatedAt;
 
         synchronized MergeResult mergeAndCopyWithPrevious(List<TagReading> readings, Instant updatedAt) {
             Map<String, Object> previous = Collections.unmodifiableMap(new LinkedHashMap<>(tags));
+            boolean anyAccepted = false;
             for (TagReading reading : readings) {
+                Long existingTs = tagTimestamps.get(reading.tagName());
+                if (existingTs != null && reading.timestampMs() < existingTs) {
+                    // Stale replay: never let an older reading overwrite a newer live value.
+                    continue;
+                }
+                anyAccepted = true;
+                tagTimestamps.put(reading.tagName(), reading.timestampMs());
                 if (reading.goodQuality()) {
                     tags.put(reading.tagName(), reading.value());
                     badQualityTags.remove(reading.tagName());
@@ -45,9 +56,31 @@ public class DeviceSnapshotCache {
                     badQualityTags.add(reading.tagName());
                 }
             }
-            this.lastUpdatedAt = updatedAt;
+            if (updatedAt != null && (this.lastUpdatedAt == null || updatedAt.isAfter(this.lastUpdatedAt))) {
+                this.lastUpdatedAt = updatedAt;
+            }
             Map<String, Object> current = Collections.unmodifiableMap(new LinkedHashMap<>(tags));
-            return new MergeResult(current, previous, Set.copyOf(badQualityTags));
+            boolean staleReplay = !readings.isEmpty() && !anyAccepted;
+            return new MergeResult(current, previous, Set.copyOf(badQualityTags), staleReplay);
+        }
+
+        synchronized void hydrate(Map<String, Object> tagValues, Instant timestamp) {
+            long tsMs = timestamp != null ? timestamp.toEpochMilli() : 0L;
+            for (Map.Entry<String, Object> entry : tagValues.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) {
+                    continue;
+                }
+                Long existingTs = tagTimestamps.get(entry.getKey());
+                if (existingTs != null && tsMs < existingTs) {
+                    continue;
+                }
+                tagTimestamps.put(entry.getKey(), tsMs);
+                tags.put(entry.getKey(), entry.getValue());
+                badQualityTags.remove(entry.getKey());
+            }
+            if (timestamp != null && (this.lastUpdatedAt == null || timestamp.isAfter(this.lastUpdatedAt))) {
+                this.lastUpdatedAt = timestamp;
+            }
         }
 
         synchronized Snapshot copy() {
@@ -58,9 +91,18 @@ public class DeviceSnapshotCache {
     public record Snapshot(Map<String, Object> tags, Instant lastUpdatedAt) {
     }
 
-    /** {@code badQualityTags} are known tags currently reported bad; they are absent from {@code currentTags}. */
+    /**
+     * {@code badQualityTags} are known tags currently reported bad; they are absent from {@code currentTags}.
+     * {@code staleReplay} is {@code true} when every incoming tag reading had an older event timestamp than the cache.
+     */
     public record MergeResult(
-            Map<String, Object> currentTags, Map<String, Object> previousTags, Set<String> badQualityTags) {
+            Map<String, Object> currentTags,
+            Map<String, Object> previousTags,
+            Set<String> badQualityTags,
+            boolean staleReplay) {
+        public MergeResult(Map<String, Object> currentTags, Map<String, Object> previousTags, Set<String> badQualityTags) {
+            this(currentTags, previousTags, badQualityTags, false);
+        }
     }
 
     private final ConcurrentHashMap<DeviceKey, DeviceState> states = new ConcurrentHashMap<>();
@@ -72,6 +114,15 @@ public class DeviceSnapshotCache {
     public MergeResult mergeAndGetTransition(DeviceKey key, List<TagReading> readings, long timestampMs) {
         DeviceState state = states.computeIfAbsent(key, k -> new DeviceState());
         return state.mergeAndCopyWithPrevious(readings, Instant.ofEpochMilli(timestampMs));
+    }
+
+    /** Hydrates cache on startup without overwriting any newer live readings that already arrived. */
+    public void hydrate(DeviceKey key, Map<String, Object> tagValues, Instant timestamp) {
+        if (key == null || tagValues == null || tagValues.isEmpty()) {
+            return;
+        }
+        DeviceState state = states.computeIfAbsent(key, k -> new DeviceState());
+        state.hydrate(tagValues, timestamp);
     }
 
     public Optional<Snapshot> getSnapshot(DeviceKey key) {

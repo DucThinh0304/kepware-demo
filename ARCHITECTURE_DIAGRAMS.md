@@ -1,411 +1,587 @@
-# System Sequence Diagrams (Kepware Integration Architecture — All 15 Requirements)
+# System Architecture & Flow Diagrams (Kepware Integration Platform)
 
-Sequence diagrams matching the implemented Spring Boot architecture across **Kepware Config API CRUD**, **Caffeine Caching & Retries**, **OPC-UA (Eclipse Milo)**, **MQTT + Snapshot Cache + InfluxDB 3 Core**, **MVEL Alert Rules & Dual Storage**, **Dynamic CSV Filtering**, and **Correlation ID / Error Handling**.
+Up-to-date Mermaid architecture and sequence diagrams reflecting the current Spring Boot (`4.1.2`, Java `21`) implementation, including **Zero-Config CSV/JSON Device Onboarding**, **ThingWorx/Kepware Payload Compatibility**, **No-Data-Loss Telemetry Batching & Raw DLQ**, **Event-Time Snapshot Cache & Startup Hydration**, **Two-Tier Alert Outbox & Batching**, **DLQ Inspection/Replay**, **SafeExpressionEngine Sandboxing**, and **Read-Only SQL Querying**.
 
-> Original 2×3 Config + Telemetry overview SVG: [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg)
+> Legacy static 2x3 overview SVG (predates onboarding & durability hardening): [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg)
 
 ---
 
-## 1. READ (Channels / Assets / Signal Groups / Signals / IoT Gateway)
+## 1. High-Level System Architecture
 
 ```mermaid
-sequenceDiagram
-    participant Caller
-    participant Controller
-    participant Service
-    participant KepwareClient
-    participant Kepware
+flowchart TB
+    subgraph Edge["External / Edge Systems & Clients"]
+        Clients["Browser UI / REST Clients"]
+        KepConfig["KEPServerEX Config API (:57512)"]
+        KepOpcUa["KEPServerEX OPC-UA (:49320)"]
+        KepGateway["KEPServerEX IoT Gateway"]
+        TwxRelay["ThingWorx / Relay Publisher"]
+        Broker["Mosquitto Broker (:1883, QoS 1)"]
+    end
 
-    Caller->>Controller: GET /api/{object}[/{name}]
-    Controller->>Service: get...()
-    Service->>KepwareClient: get() / list()
-    KepwareClient->>Kepware: GET {item} or {collection}
-    Kepware-->>KepwareClient: 200 + JSON
-    KepwareClient-->>Service: object / list
-    Service-->>Controller: object / list
-    Controller-->>Caller: 200 + data
+    subgraph App["Spring Boot Application (KepwareApplication)"]
+        subgraph Control["Control, Onboarding & OPC-UA"]
+            CtrlConfig["Channel / Asset / Signal / IotGateway / Cache Controllers"]
+            CtrlOnboard["OnboardingController (/api/onboarding)"]
+            CtrlOpcUa["OpcUaController (/api/opcua)"]
+            CaffCache["Caffeine Metadata Cache (channels, devices, tagGroups, signals, iotAgents, iotItems)"]
+            KepClient["KepwareClient (RetryTemplate)"]
+            OnboardSvc["DeviceOnboardingService + DeviceTemplateCatalog + DeviceRegistryCache"]
+            OpcUaSvc["OpcUaClientService (Eclipse Milo)"]
+        end
+
+        subgraph Telemetry["Telemetry Ingestion & Durability"]
+            MqttSub["MqttSubscriberService (Paho cleanSession=false, manualAcks=true)"]
+            TelProc["TelemetryProcessingService"]
+            Parser["KepwarePayloadParser (Kepware narrow + ThingWorx properties/tags)"]
+            SnapCache["DeviceSnapshotCache (newest-wins per-tag event time)"]
+            Hydrator["DeviceSnapshotHydrator"]
+            InfluxTel["InfluxDbTelemetryService"]
+            TelBatch["BatchWriter (influx-batch-writer)"]
+        end
+
+        subgraph Alerts["Alerts & Durability"]
+            CtrlRule["AlertRuleController (/api/alert-rules)"]
+            RuleSvc["AlertRuleService"]
+            RuleStore["CsvAlertRuleStore (RuleCacheSnapshot)"]
+            Sandbox["RuleExpressionBuilder + MvelRuleEngine (SafeExpressionEngine)"]
+            AlertEval["AlertEvaluationService (stale guard + bad-quality hold)"]
+            AlertDisp["AlertStorageDispatcher (scheduled drain 5s)"]
+            DiskSpool["AlertDiskSpool"]
+            InfluxAlert["InfluxDbAlertStorageService"]
+            AlertBatch["BatchWriter (influx-alert-writer)"]
+        end
+
+        subgraph QueryDlq["Query, Export & DLQ"]
+            CtrlTel["TelemetryController (/api/telemetry)"]
+            CtrlAlert["AlertController (/api/alerts)"]
+            CtrlSql["SqlQueryController (/api/sql/query)"]
+            SqlSvc["SqlQueryService (single SELECT/WITH)"]
+            CtrlDlq["DeadLetterController (/api/dlq)"]
+            DlqSvc["DeadLetterService"]
+            CsvSvc["CsvFilterService + CsvExportService"]
+        end
+    end
+
+    subgraph Stores["Data Stores & Local Disk"]
+        InfluxTelTbl[("InfluxDB 3 (:8181) device_telemetry")]
+        InfluxAlertTbl[("InfluxDB 3 (:8181) asset_alerts")]
+        PgOnboard[("PostgreSQL onboarded_devices / onboarded_monitors")]
+        PgAlerts[("PostgreSQL alert_events / alert_outbox")]
+        DiskRules["./alert-rules/*.csv"]
+        DiskTemplates["./device-templates/*.json"]
+        DiskRawDlq["./dead-letter/raw-mqtt.log"]
+        DiskTelLp["./dead-letter/telemetry.lp"]
+        DiskAlertSpool["./dead-letter/alerts-outbox.jsonl"]
+        DiskAlertLp["./dead-letter/alerts.lp"]
+    end
+
+    KepGateway -->|MQTT publish QoS 1| Broker
+    TwxRelay -->|MQTT publish QoS 1| Broker
+    Broker -->|deliver + manual PUBACK| MqttSub
+
+    MqttSub --> TelProc
+    TelProc --> Parser
+    TelProc --> SnapCache
+    TelProc -->|stale/empty/invalid JSON| DiskRawDlq
+    TelProc --> InfluxTel
+    TelProc --> AlertEval
+    Hydrator -->|startup hydrate| SnapCache
+    InfluxTel --> TelBatch
+    TelBatch -->|writePoints| InfluxTelTbl
+    TelBatch -->|4xx rejected| DiskTelLp
+
+    CtrlRule --> RuleSvc --> RuleStore
+    RuleSvc --> Sandbox
+    RuleStore <--> DiskRules
+    AlertEval --> RuleSvc
+    AlertEval --> Sandbox
+    AlertEval --> AlertDisp
+    AlertDisp --> PgAlerts
+    AlertDisp <--> DiskSpool
+    DiskSpool <--> DiskAlertSpool
+    AlertDisp --> InfluxAlert
+    InfluxAlert --> AlertBatch
+    AlertBatch -->|writePoints| InfluxAlertTbl
+    AlertBatch -->|4xx rejected| DiskAlertLp
+
+    Clients --> CtrlConfig
+    Clients --> CtrlOnboard
+    Clients --> CtrlOpcUa
+    Clients --> CtrlRule
+    Clients --> CtrlTel
+    Clients --> CtrlAlert
+    Clients --> CtrlSql
+    Clients --> CtrlDlq
+
+    CtrlConfig --> CaffCache --> KepClient --> KepConfig
+    CtrlOnboard --> OnboardSvc
+    OnboardSvc --> DiskTemplates
+    OnboardSvc --> KepClient
+    OnboardSvc --> PgOnboard
+    CtrlOpcUa --> OpcUaSvc --> KepOpcUa
+    CtrlConfig --> OpcUaSvc
+
+    CtrlTel --> InfluxTel
+    CtrlTel --> CsvSvc
+    CtrlAlert --> AlertDisp
+    CtrlAlert --> CsvSvc
+    CtrlSql --> SqlSvc
+    SqlSvc -->|READ ONLY tx| PgAlerts
+    SqlSvc -->|Arrow Flight SQL| InfluxTelTbl
+    CtrlDlq --> DlqSvc
+    DlqSvc --> DiskTelLp
+    DlqSvc --> DiskAlertLp
+    DlqSvc --> DiskRawDlq
+    DlqSvc --> AlertDisp
 ```
 
 ---
 
-## 2. CREATE
+## 2. Startup & State Hydration Flow
 
 ```mermaid
 sequenceDiagram
-    participant Caller
-    participant Controller
-    participant Service
-    participant KepwareClient
-    participant Kepware
+    participant Boot as Spring Boot Lifecycle
+    participant Rules as CsvAlertRuleStore
+    participant Reg as DeviceRegistryCache
+    participant Mqtt as MqttSubscriberService
+    participant Hyd as DeviceSnapshotHydrator
+    participant Snap as DeviceSnapshotCache
+    participant Eval as AlertEvaluationService
+    participant PG as PostgreSQL
+    participant Influx as InfluxDB 3 (:8181)
 
-    Caller->>Controller: POST /api/{object}
-    Controller->>Service: @Valid -> create...()
-    Service->>KepwareClient: request -> JSON, create()
-    KepwareClient->>Kepware: POST {collection}
-    Kepware-->>KepwareClient: OK
-    KepwareClient->>Kepware: GET {item}/{name} (confirm exists)
-    Kepware-->>KepwareClient: created object
-    KepwareClient-->>Service: object
-    Service-->>Controller: object
-    Controller-->>Caller: 201 Created + object
+    Note over Boot: @PostConstruct phase
+    Boot->>Rules: init()
+    Rules->>Rules: Scan ./alert-rules/*.csv & compile MVEL AST via SafeExpressionEngine
+    Boot->>Mqtt: start() [async mqtt-connector thread]
+    Mqtt->>Mqtt: Connect cleanSession=false, manualAcks=true, fixed clientId & subscribe
+
+    Note over Boot: ApplicationReadyEvent phase
+    Boot->>Reg: hydrateOnStartup()
+    Reg->>PG: findAll() from onboarded_devices
+    PG-->>Reg: RegisteredDeviceMeta (serial_number, device_type, expectedTagCount)
+    Boot->>Hyd: hydrateOnStartup()
+    Hyd->>PG: findAll() onboarded_devices
+    loop Each onboarded device
+        Hyd->>Influx: queryRecent(channel, device, range=-24h, limit=1)
+        Influx-->>Hyd: Latest device_telemetry row
+        Hyd->>Snap: hydrate(DeviceKey, tagValues, rowTime) [never overwrites newer live tags]
+    end
+    Boot->>Eval: hydrateActiveStatesOnStartup()
+    Eval->>PG: findByStatusIn(OPEN, ACKNOWLEDGED) from alert_events
+    PG-->>Eval: Active alerts -> populate stateTracker firing state
 ```
 
 ---
 
-## 3. UPDATE
+## 3. No-Data-Loss Telemetry Ingestion Pipeline
 
 ```mermaid
 sequenceDiagram
-    participant Caller
-    participant Controller
-    participant Service
-    participant KepwareClient
-    participant Kepware
+    participant Edge as Kepware IoT Gateway / ThingWorx Relay
+    participant Broker as Mosquitto Broker (QoS 1)
+    participant Mqtt as MqttSubscriberService
+    participant Proc as TelemetryProcessingService
+    participant Parser as KepwarePayloadParser
+    participant Snap as DeviceSnapshotCache
+    participant Reg as DeviceRegistryCache
+    participant Influx as InfluxDbTelemetryService
+    participant Batch as BatchWriter (influx-batch-writer)
+    participant RawDlq as ./dead-letter/raw-mqtt.log
+    participant LpDlq as ./dead-letter/telemetry.lp
+    participant DB as InfluxDB 3 (device_telemetry)
+    participant Eval as AlertEvaluationService
 
-    Caller->>Controller: PUT /api/{object}/{oldName}
-    Controller->>Service: @Valid -> update...()
-    Service->>KepwareClient: request -> JSON, update()
-    KepwareClient->>Kepware: GET {item}/{oldName}
-    Kepware-->>KepwareClient: PROJECT_ID
-    KepwareClient->>Kepware: PUT {item}/{oldName} (body + PROJECT_ID)
-    Kepware-->>KepwareClient: OK
-    KepwareClient->>Kepware: GET {item}/{newName} (confirm exists)
-    Kepware-->>KepwareClient: updated object
-    KepwareClient-->>Service: object
-    Service-->>Controller: object
-    Controller-->>Caller: 200 OK + object
+    Edge->>Broker: MQTT PUBLISH (Kepware narrow or ThingWorx properties/tags)
+    Broker->>Mqtt: messageArrived(topic, payload) [manualAcks=true]
+    Mqtt->>Proc: processMessage(topic, mode, rawPayload, ack)
+    Proc->>Parser: parse(rawPayload)
+
+    alt Invalid JSON or empty tag readings
+        Proc->>RawDlq: writeRawDeadLetter() append JSON line
+        alt Disk write succeeds
+            Proc->>Influx: writeSnapshots(mode, empty rows, ack)
+            Influx->>Batch: Queue empty message (keeps ack arrival order)
+        else UncheckedIOException on disk write
+            Note over Proc,Mqtt: Skip writeSnapshots -> message is NEVER acked (broker redelivers)
+        end
+    else Valid readings parsed
+        Proc->>Snap: mergeAndGetTransition(deviceKey, incoming, batchTs)
+        Note over Snap: Newest-wins per-tag timestamp; q=false clears cached value & tracks bad_quality_tags
+        alt transition.staleReplay() == true
+            Proc->>Reg: Lookup RegisteredDeviceMeta
+            Proc->>Influx: writeSnapshots(mode, incoming historical SnapshotRow, ack)
+            Note over Proc: Skip snapshot cache overwrite & skip alert evaluation
+        else Normal live reading
+            Proc->>Reg: Lookup expectedTagCount & business tags
+            alt requireCompleteSnapshot AND knownTags < expectedTags
+                Proc->>Proc: skippedIncomplete++ (buffer in cache)
+                Proc->>Influx: writeSnapshots(mode, empty rows, ack)
+            else Snapshot complete (or completeness check disabled)
+                Proc->>Influx: writeSnapshots(mode, full SnapshotRow + bad_quality_tags, ack)
+                Proc->>Eval: evaluate(deviceKey, mode, currentTags, previousTags, ts, badTags) [fault-isolated]
+            end
+        end
+    end
+
+    Batch->>DB: writePoints(batch)
+    alt Write succeeds
+        DB-->>Batch: OK
+        Batch->>Mqtt: ack.run() -> PUBACK
+    else Transient error (5xx, network, 401/403/404/408/429)
+        DB-->>Batch: Error
+        Note over Batch: Retry same batch in-order (0.5s -> 30s backoff); full queue blocks MQTT thread
+    else Non-retryable 4xx (type/schema conflict)
+        DB-->>Batch: 4xx
+        Batch->>LpDlq: Append Line Protocol
+        alt DLQ write succeeds
+            Batch->>Mqtt: ack.run() -> PUBACK
+        else DLQ write fails
+            Note over Batch: Throw & retry batch without ack
+        end
+    end
 ```
 
 ---
 
-## 4. DELETE
+## 4. Real-Time Alert Evaluation & Two-Tier Durable Storage
 
 ```mermaid
 sequenceDiagram
-    participant Caller
-    participant Controller
-    participant Service
-    participant KepwareClient
-    participant Kepware
+    participant Proc as TelemetryProcessingService
+    participant Eval as AlertEvaluationService
+    participant RuleSvc as AlertRuleService
+    participant Engine as MvelRuleEngine (SafeExpressionEngine)
+    participant Disp as AlertStorageDispatcher
+    participant PG as PostgreSQL (alert_events / alert_outbox)
+    participant Spool as AlertDiskSpool (alerts-outbox.jsonl)
+    participant InfluxSvc as InfluxDbAlertStorageService
+    participant AlertBatch as BatchWriter (influx-alert-writer)
+    participant AlertLp as ./dead-letter/alerts.lp
+    participant InfluxDB as InfluxDB 3 (asset_alerts)
 
-    Caller->>Controller: DELETE /api/{object}/{name}
-    Controller->>Service: delete...()
-    Service->>KepwareClient: delete()
-    KepwareClient->>Kepware: DELETE {item}
-    Kepware-->>KepwareClient: OK (or 404 confirm if connection drops)
-    KepwareClient-->>Service: void
-    Service-->>Controller: void
-    Controller-->>Caller: 204 No Content
+    Proc->>Eval: evaluate(deviceKey, mode, current, previous, ts, badQualityTags)
+    Eval->>RuleSvc: getEnabledRulesForAsset(channel, device)
+    loop Each enabled rule
+        Eval->>Engine: evaluate(compiledRule, current, previous, metadata)
+        alt state.isStale(eventTime) == true
+            Eval->>Eval: skippedStaleEvaluations++ (skip out-of-order replay)
+        else matched == true AND (new firing OR cooldown elapsed)
+            Eval->>Disp: recordTriggeredAlert(rule, mode, renderedMsg, snapshot, ts)
+            Disp->>PG: INSERT alert_events (uq_alert_events_rule_asset_time)
+            alt Duplicate key (DataIntegrityViolationException)
+                Note over Disp: Idempotent replay -> skip both PostgreSQL & InfluxDB sinks
+            else PG write fails (outage)
+                Disp->>Spool: append PendingAlertOp(TRIGGER)
+            end
+            Disp->>InfluxSvc: writeAlert(AlertPointPayload OPEN)
+            InfluxSvc->>AlertBatch: add(Point)
+        else matched == false AND badQualityTags non-empty
+            Note over Eval: Hold current firing state (do not auto-resolve)
+        else matched == false AND rule.autoResolve == true AND firing
+            Eval->>Disp: recordResolvedAlert(rule, mode, snapshot, ts)
+            Disp->>PG: UPDATE OPEN/ACKNOWLEDGED -> RESOLVED
+            opt PG resolve fails
+                Disp->>Spool: append PendingAlertOp(RESOLVE)
+            end
+            Disp->>InfluxSvc: writeAlert(AlertPointPayload RESOLVED)
+            InfluxSvc->>AlertBatch: add(Point)
+        end
+    end
+
+    loop Scheduled every 5s (@Scheduled drainPendingAlerts)
+        Disp->>Spool: readAll()
+        Disp->>PG: Apply pending ops to alert_events (duplicates treated as done)
+        opt Apply fails while outbox table reachable
+            Disp->>PG: Save to alert_outbox (exponential backoff 5s -> 60s)
+        end
+        Disp->>Spool: replaceAll(remaining un-drained ops)
+        Disp->>PG: Query alert_outbox WHERE status='PENDING' AND next_retry_at <= now()
+        Disp->>PG: Apply & mark COMPLETED (or bump attempts + next_retry_at)
+    end
+
+    AlertBatch->>InfluxDB: writePoints(batch)
+    alt Transient error
+        Note over AlertBatch: Retry in-order (0.5s -> 30s)
+    else Non-retryable 4xx
+        AlertBatch->>AlertLp: Append Line Protocol
+    end
 ```
 
 ---
 
-## 5. WRITE DATA (`CYCLE` & `ON_CHANGE` — Full 10-Tag Points Without Telegraf)
-
-```mermaid
-sequenceDiagram
-    participant Sim as Simulator (2 Devices x 10 Tags)
-    participant Kepware as Kepware IoT Gateway
-    participant Broker as Mosquitto Broker
-    participant App as Spring Boot Pipeline
-    participant Influx as InfluxDB 3 Core (:8181)
-
-    Sim->>Kepware: scan 10 tags/device (RAMP, SINE, RANDOM, R0001..R0007)
-    Note over Kepware: CYCLE (2s) -> kepware/cycle (all 20 tags)
-    Note over Kepware: ON_CHANGE -> kepware/onchange (changed tags only)
-    Kepware->>Broker: MQTT publish JSON (QoS 1)
-    Broker->>App: deliver(topic, payload)
-    Note over App: 1. KepwarePayloadParser: filter q=true, normalize double
-    Note over App: 2. DeviceSnapshotCache: merge into full 10-tag snapshot
-    Note over App: 3. Buffer if under 10 tags, otherwise build 1 Point (10 fields)
-    App->>Influx: writePoint(device_telemetry, channel/device/publish_mode, 10 fields, ts)
-    Influx-->>App: OK row saved (1 timestamp = all 10 tag columns)
-```
-
----
-
-## 6. READ & EXPORT DATA (SQL Query & CSV Download from InfluxDB 3 Core)
+## 5. Dead-Letter Queue (DLQ) Inspection & Replay
 
 ```mermaid
 sequenceDiagram
     participant Caller
-    participant Controller as TelemetryController
-    participant InfluxSvc as InfluxDbTelemetryService
-    participant CsvSvc as CsvExportService
-    participant Influx as InfluxDB 3 Core (:8181)
+    participant Ctrl as DeadLetterController (/api/dlq)
+    participant Svc as DeadLetterService
+    participant Disp as AlertStorageDispatcher
+    participant Files as Dead-Letter Files (./dead-letter/*)
+    participant Influx as InfluxDBClient
 
-    Caller->>Controller: GET /api/telemetry/query or /api/telemetry/export/csv
-    Controller->>InfluxSvc: queryRecent(...) or queryForExport(...)
-    InfluxSvc->>Influx: SQL via Arrow Flight: SELECT * FROM device_telemetry WHERE ...
-    Influx-->>InfluxSvc: Wide table rows (time + channel + device + publish_mode + 10 tags)
-    InfluxSvc-->>Controller: List<Map<String, Object>>
-    Note over Controller: If /export/csv, stream via CsvExportService (RFC 4180 UTF-8)
-    Controller->>CsvSvc: writeCsv(rows, outputStream)
-    CsvSvc-->>Caller: 200 OK (JSON rows or text/csv attachment)
+    alt Inspect DLQ Status
+        Caller->>Ctrl: GET /api/dlq/status?limit=20
+        Ctrl->>Svc: inspectStatus(limit)
+        Svc->>Files: Inspect telemetry.lp, alerts.lp, raw-mqtt.log, alerts-outbox.jsonl
+        Svc->>Disp: getOutboxPendingCount()
+        Svc-->>Caller: 200 OK (lineCounts, sampleLines, alertOutboxPending)
+    else Replay Telemetry Line Protocol
+        Caller->>Ctrl: POST /api/dlq/replay/telemetry
+        Ctrl->>Svc: replayTelemetryLp()
+        Svc->>Files: Read non-blank lines from telemetry.lp
+        loop Each Line Protocol record
+            Svc->>Influx: writeRecord(line)
+        end
+        Svc->>Files: Delete telemetry.lp if all succeeded, else rewrite failed lines
+        Svc-->>Caller: 200 OK (replayed, failed, remaining, errors)
+    else Replay Alert DLQ & Drain Outbox
+        Caller->>Ctrl: POST /api/dlq/replay/alerts
+        Ctrl->>Svc: replayAlerts()
+        opt alerts.lp exists & InfluxDB client active
+            Svc->>Influx: writeRecord(line) for each line in alerts.lp
+            Svc->>Files: Delete or rewrite failed lines in alerts.lp
+        end
+        Svc->>Disp: drainPendingAlerts()
+        Disp-->>Svc: postgresDrained count
+        Svc-->>Caller: 200 OK (influxReplayed, postgresDrained, postgresRemaining, errors)
+    end
 ```
 
 ---
 
-## 7. OPC-UA DIRECT TAG READ / WRITE
+## 6. Zero-Config CSV / JSON Device Onboarding & Deletion
 
 ```mermaid
 sequenceDiagram
     participant Caller
-    participant Controller as OpcUaController
-    participant OpcUa as OpcUaClientService
+    participant Ctrl as OnboardingController (/api/onboarding)
+    participant Csv as OnboardingCsvParser
+    participant Tpl as DeviceTemplateCatalog
+    participant Svc as DeviceOnboardingService
+    participant Kep as KepwareClient (Config API)
+    participant PG as PostgreSQL (onboarded_devices)
+    participant Reg as DeviceRegistryCache
+
+    alt Import CSV / Batch JSON / Single Device
+        Caller->>Ctrl: POST /api/onboarding/import (multipart CSV or JSON) or /devices?dryRun=...
+        opt Multipart CSV
+            Ctrl->>Csv: parse(reader) & merge rows by serial_number
+        end
+        Ctrl->>Svc: importDevices(..., dryRun) / onboardDevice(..., dryRun)
+        Svc->>Tpl: Resolve DeviceTemplate from ./device-templates/*.json (or Simulator fallback)
+        Svc->>Svc: Sanitize 1:1 names (channel=serial_number, device=device_name, group=Monitored)
+        alt dryRun == true
+            Svc-->>Caller: 200 OK Preview (no Kepware/DB writes)
+        else dryRun == false
+            Svc->>Kep: Idempotent upsert channel -> device -> Monitored tag group -> snake_case tags
+            Svc->>Kep: Ensure MQTT IoT Agent & IoT Items (Channel_Device_Tag)
+            Svc->>PG: Save/update OnboardedDeviceEntity + OnboardedMonitorEntity
+            Svc->>Reg: register(device)
+            Svc-->>Caller: 200 OK OnboardingImportResponse / DeviceProvisioningResult
+        end
+    else Delete Onboarded Device
+        Caller->>Ctrl: DELETE /api/onboarding/devices/{serialNumber}
+        Ctrl->>Svc: deleteDevice(serialNumber)
+        Svc->>Kep: Delete IoT items & dedicated 1:1 channel (shared MQTT agents preserved)
+        Svc->>PG: Delete OnboardedDeviceEntity
+        Svc->>Reg: unregister(DeviceKey)
+        Svc-->>Caller: 200 OK DeviceDeletionResult
+    end
+```
+
+---
+
+## 7. Alert Rule CSV Storage, SafeExpressionEngine & Optimistic Locking
+
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant Ctrl as AlertRuleController (/api/alert-rules)
+    participant Svc as AlertRuleService
+    participant Builder as RuleExpressionBuilder
+    participant Engine as MvelRuleEngine + SafeExpressionEngine
+    participant Store as CsvAlertRuleStore
+    participant CSV as ./alert-rules/*.csv
+
+    Note over Store,CSV: alerts.rules.auto-reload-enabled is false by default (API owns CSV writes)
+    alt Startup (@PostConstruct) or Manual Reload (POST /api/alert-rules/reload)
+        Store->>CSV: Scan *.csv & read RFC-4180 rows via CsvCodec
+        loop Each CSV row
+            opt ruleType == STRUCTURED
+                Store->>Builder: build(ConditionGroup) -> mvelExpression
+            end
+            Store->>Engine: compile(mvelExpression) via SafeExpressionEngine AST allowlist
+        end
+        Store->>Store: Swap immutable RuleCacheSnapshot & publish AlertRuleChangedEvent
+    else REST CRUD / Validate / Dry-Run Evaluate
+        Caller->>Ctrl: POST / PUT / PATCH / DELETE / validate / evaluate
+        Ctrl->>Svc: Execute rule operation
+        opt Rule contains expression or ConditionGroup
+            opt ruleType == STRUCTURED
+                Svc->>Builder: build(ConditionGroup)
+            end
+            Svc->>Engine: compile(mvelExpression) [blocks unsafe reflection/classes/loops]
+        end
+        opt Mutation (create / update / enable / delete)
+            Note over Store: PUT checks expectedUpdatedAt -> 409 ALERT_RULE_CONFLICT on mismatch
+            Store->>CSV: Write temp file & atomic move to owning CSV
+            Store->>Store: Swap RuleCacheSnapshot & publish AlertRuleChangedEvent
+        end
+        Svc-->>Caller: 201 / 200 / 204 (or 400 UNSAFE_MVEL_EXPRESSION / 409 ALERT_RULE_CONFLICT)
+    end
+```
+
+---
+
+## 8. Telemetry Query, Dynamic CSV Filtering & Read-Only SQL
+
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant TelCtrl as TelemetryController (/api/telemetry)
+    participant SqlCtrl as SqlQueryController (/api/sql/query)
+    participant SqlSvc as SqlQueryService
+    participant Influx as InfluxDbTelemetryService
+    participant PG as PostgreSQL
+    participant RuleSvc as AlertRuleService
+    participant Filter as CsvFilterService (SafeExpressionEngine)
+    participant Csv as CsvExportService
+
+    alt Telemetry Query / Filtered Export
+        Caller->>TelCtrl: GET /query, GET /export/csv, or POST /export/csv/filtered
+        opt expression or ruleId or conditionGroup provided
+            TelCtrl->>RuleSvc: resolveDynamicExpression(...)
+        end
+        TelCtrl->>Influx: queryRecent(...) / queryForExport(...) [SQL over Arrow Flight]
+        Influx-->>TelCtrl: Rows from device_telemetry
+        opt Filtered
+            TelCtrl->>Filter: filterRows(rows, resolvedExpr)
+        end
+        opt tags=... projection (after filter)
+            TelCtrl->>Csv: selectTags(rows, tags)
+        end
+        TelCtrl-->>Caller: JSON rows or streamed UTF-8 text/csv (+ X-Total-Rows, X-Matched-Rows)
+    else Upload CSV & Filter
+        Caller->>TelCtrl: POST /api/telemetry/filter/csv (multipart CSV + expression/ruleId)
+        TelCtrl->>RuleSvc: resolveDynamicExpression(...)
+        TelCtrl->>Filter: filterCsv(reader, writer, resolvedExpr)
+        TelCtrl-->>Caller: Filtered UTF-8 CSV download
+    else Hand-Written Read-Only SQL
+        Caller->>SqlCtrl: POST /api/sql/query (database=influx|postgres, sql)
+        SqlCtrl->>SqlSvc: query(request)
+        SqlSvc->>SqlSvc: requireSingleSelect() [only single SELECT or WITH]
+        alt database == influx
+            SqlSvc->>Influx: queryRawSql(sql, limit)
+        else database == postgres
+            SqlSvc->>PG: TransactionTemplate(readOnly=true) + statement_timeout=10000ms
+        end
+        SqlSvc-->>SqlCtrl: Rows
+        SqlCtrl-->>Caller: JSON array or text/csv (if Accept: text/csv)
+    end
+```
+
+---
+
+## 9. Kepware Config API CRUD, Caffeine Caching & Retry
+
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant Ctrl as Channel / Asset / Signal / IotGateway / Cache Controllers
+    participant Cache as Caffeine Cache (TTL 60s, max 500)
+    participant Svc as Config Service
+    participant Client as KepwareClient (RetryTemplate)
+    participant Kep as KEPServerEX Config API (:57512)
+
+    alt Read Metadata (channels, devices, tagGroups, signals, iotAgents, iotItems)
+        Caller->>Ctrl: GET /api/...
+        Ctrl->>Cache: @Cacheable lookup
+        alt Cache Hit
+            Cache-->>Caller: Cached metadata
+        else Cache Miss
+            Cache->>Svc: Invoke service
+            Svc->>Client: get() / list()
+            loop RetryTemplate (max 3 attempts, 300ms x 2.0 backoff)
+                Client->>Kep: HTTP GET
+                Note over Client,Kep: Retries 5xx & ResourceAccessException; fails fast on 4xx
+            end
+            Client-->>Cache: JSON payload
+            Cache-->>Caller: 200 OK
+        end
+    else Mutate Metadata or Flush Cache
+        Caller->>Ctrl: POST / PUT / DELETE /api/... or DELETE /api/cache
+        Ctrl->>Svc: Mutate object
+        opt PUT update
+            Svc->>Client: GET existing object for PROJECT_ID
+        end
+        Svc->>Client: POST / PUT / DELETE (with follow-up GET verification if socket drops)
+        Svc->>Cache: @CacheEvict (cascade evict child caches)
+        Ctrl-->>Caller: 201 / 200 / 204
+    end
+```
+
+---
+
+## 10. OPC-UA Direct Tag Read/Write & Asset Enable/Disable
+
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant OpcCtrl as OpcUaController (/api/opcua)
+    participant AssetCtrl as AssetController (/api/assets/{name})
+    participant OpcUa as OpcUaClientService (Eclipse Milo)
     participant Server as KEPServerEX OPC-UA (:49320)
 
-    Caller->>Controller: GET /api/opcua/tags, POST /tags/read, or POST /tags/write
-    Controller->>OpcUa: readTag(...) / readTags(...) / writeTag(...)
-    alt Not yet connected (lazy connect)
-        OpcUa->>Server: Discover endpoints & create session (ANONYMOUS or USERNAME)
-        Server-->>OpcUa: Connected OpcUaClient
+    alt Direct Tag Read / Batch Read / Typed Write
+        Caller->>OpcCtrl: GET /tags, POST /tags/read, or POST /tags/write
+        OpcCtrl->>OpcUa: readTag / readTags / writeTag
+    else Asset Runtime Status / Enable / Disable
+        Caller->>AssetCtrl: GET /status, PUT /enable, or PUT /disable
+        AssetCtrl->>OpcUa: getAssetStatus / setAssetEnabled (ns=2;s={channel}.{asset}._System._Enabled)
     end
-    alt Read or Batch Read
-        OpcUa->>Server: readValue / readValues(TimestampsToReturn.Both, nodeIds)
+
+    opt Not connected (lazy connect)
+        OpcUa->>Server: Discover endpoints & open session
+    end
+    alt Read
+        OpcUa->>Server: readValues(TimestampsToReturn.Both, nodeIds)
         Server-->>OpcUa: DataValue(s) + StatusCode
     else Typed Write
         OpcUa->>Server: Read AttributeId.DataType (cached per nodeId)
-        Server-->>OpcUa: OpcUaDataType (e.g. UInt16, Float, Boolean)
-        Note over OpcUa: toVariant(rawValue, targetType) coerces JSON value
-        OpcUa->>Server: writeValues(nodeId, DataValue.valueOnly(variant))
-        Server-->>OpcUa: StatusCode (Good / Bad_*)
+        OpcUa->>OpcUa: Coerce JSON value to target OpcUaDataType Variant
+        OpcUa->>Server: writeValues(nodeId, DataValue)
+        Server-->>OpcUa: StatusCode
     end
-    OpcUa-->>Controller: OpcUaTagReadResponse / OpcUaTagWriteResponse
-    Controller-->>Caller: 200 OK (or 503 OPCUA_READ_FAILED / OPCUA_WRITE_FAILED)
+    OpcUa-->>Caller: 200 OK (or 503 OPCUA_READ_FAILED / OPCUA_WRITE_FAILED)
 ```
 
 ---
 
-## 8. ASSET RUNTIME ENABLE / DISABLE VIA OPC-UA
-
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Controller as AssetController
-    participant OpcUa as OpcUaClientService
-    participant Server as KEPServerEX OPC-UA (:49320)
-
-    Caller->>Controller: GET /status, PUT /enable, or PUT /disable (/api/assets/{assetName}?channelName=...)
-    Controller->>OpcUa: getAssetStatus(...) or setAssetEnabled(..., true/false)
-    Note over OpcUa: Build system NodeId for {channel}.{asset}._System._Enabled (namespace 2)
-    alt Status check
-        OpcUa->>Server: readValue(enabledNodeId)
-        Server-->>OpcUa: Boolean value + StatusCode
-    else Enable / Disable
-        OpcUa->>Server: writeValues(enabledNodeId, Variant(Boolean))
-        Server-->>OpcUa: StatusCode (Good / Bad_*)
-    end
-    OpcUa-->>Controller: AssetStatusResponse(channelName, assetName, nodeId, enabled, status, good)
-    Controller-->>Caller: 200 OK + AssetStatusResponse
-```
-
----
-
-## 9. LOCAL METADATA CACHING & RETRY MECHANISM 
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Controller
-    participant Cache as Caffeine Cache (Spring Cache)
-    participant Service as Kepware Config Service
-    participant Client as KepwareClient (RetryTemplate)
-    participant Kepware as Kepware Config API (:57512)
-
-    alt Read Metadata (channels, devices, tagGroups, signals, iotAgents, iotItems)
-        Caller->>Controller: GET /api/...
-        Controller->>Cache: @Cacheable lookup (TTL=60s, maxSize=500)
-        alt Cache Hit
-            Cache-->>Controller: Cached metadata
-        else Cache Miss
-            Cache->>Service: Invoke service method
-            Service->>Client: get() / list()
-            loop RetryTemplate (max 3 attempts, 300ms x 2.0 backoff)
-                Client->>Kepware: HTTP GET
-                alt Transient 5xx or ResourceAccessException
-                    Kepware-->>Client: 5xx / socket drop -> retry after backoff
-                else 4xx Client Error
-                    Kepware-->>Client: 4xx -> fail immediately (no retry)
-                else 200 OK
-                    Kepware-->>Client: JSON payload
-                end
-            end
-            Client-->>Service: Payload
-            Service-->>Cache: Store in cache
-            Cache-->>Controller: Metadata
-        end
-        Controller-->>Caller: 200 OK
-    else Mutate Metadata or Flush Cache (/api/cache)
-        Caller->>Controller: POST / PUT / DELETE /api/... or DELETE /api/cache[/{cacheName}]
-        Controller->>Service: Mutate resource (writes verify state on socket drops)
-        Service->>Cache: @CacheEvict (cascade evict child caches) or CacheController.evict*
-        Cache-->>Controller: Evicted
-        Controller-->>Caller: 200 / 201 / 204
-    end
-```
-
----
-
-## 10. CORRELATION ID LOGGING & UNIFIED ERROR HANDLING 
+## 11. Correlation ID Logging & Unified Error Handling
 
 ```mermaid
 sequenceDiagram
     participant Caller
     participant Filter as CorrelationIdFilter
-    participant MDC as SLF4J MDC + Console/ECS JSON Logs
-    participant Controller
+    participant MDC as SLF4J MDC + Logs
+    participant Ctrl as REST Controller
     participant Advice as GlobalExceptionHandler
 
-    Caller->>Filter: HTTP Request (optional X-Correlation-Id header)
-    Note over Filter: Use incoming X-Correlation-Id or generate UUID
+    Caller->>Filter: HTTP Request (optional X-Correlation-Id)
+    Filter->>Filter: Reuse header or generate UUID
     Filter->>MDC: MDC.put("correlationId", id)
     Filter->>Caller: Set response header X-Correlation-Id
-    Filter->>Controller: chain.doFilter(request, response)
-    alt Exception thrown (Validation, 4xx/5xx Kepware, OPC-UA, AlertRule, IllegalArgument)
-        Controller-->>Advice: Exception
-        Note over Advice: Map to HTTP status + errorCode + details + MDC correlationId
-        Advice->>MDC: Structured log (plain pattern or json-logs ECS profile)
+    Filter->>Ctrl: chain.doFilter(request, response)
+    alt Exception thrown
+        Ctrl-->>Advice: Exception (Validation, Kepware 4xx/5xx, OPC-UA, AlertRule, IllegalState)
+        Advice->>MDC: Structured log with correlationId
         Advice-->>Caller: ApiError JSON (timestamp, status, errorCode, message, path, correlationId, details)
     else Success
-        Controller-->>Caller: Normal HTTP Response
+        Ctrl-->>Caller: Normal HTTP Response
     end
     Filter->>MDC: finally -> MDC.remove("correlationId")
 ```
-
----
-
-## 11. ALERT RULE CSV FOLDER STORAGE, REST CRUD, VALIDATION & MVEL CACHE
-
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Controller as AlertRuleController
-    participant RuleSvc as AlertRuleService
-    participant Builder as RuleExpressionBuilder
-    participant Engine as MvelRuleEngine (Sandbox + Compiler)
-    participant Store as CsvAlertRuleStore (In-Memory Cache)
-    participant CSV as CSV Folder (alerts.rules.directory)
-
-    alt Startup (@PostConstruct), Scheduled Poll (5s), or POST /api/alert-rules/reload
-        Note over Store,CSV: Discover always-on *.csv files & check (path, size, mtime) fingerprint
-        Store->>CSV: Read UTF-8 RFC 4180 CSV rows via CsvCodec
-        loop Each CSV row (fault-isolated per row)
-            opt ruleType == STRUCTURED
-                Store->>Builder: build(ConditionGroup from condition_group_json)
-                Builder-->>Store: TranspiledExpression(mvelExpression, referencedSignals)
-            end
-            Store->>Engine: compile(mvelExpression)
-            Engine-->>Store: CompiledRule
-        end
-        Store->>Store: Atomically swap immutable RuleCacheSnapshot (byId, enabledByAsset)
-        Note over Store: Publish AlertRuleChangedEvent on changes/removals
-    else REST CRUD / Validate / Dry-Run (/api/alert-rules)
-        Caller->>Controller: POST / PUT / PATCH / DELETE / GET /validate / /{id}/evaluate
-        Controller->>RuleSvc: createRule / updateRule / setRuleEnabled / deleteRule / get / list / validate / evaluate
-        opt Create, Update, Validate, or STRUCTURED
-            opt ruleType == STRUCTURED
-                RuleSvc->>Builder: build(ConditionGroup tree)
-                Builder-->>RuleSvc: TranspiledExpression(mvelExpression, referencedSignals)
-            end
-            RuleSvc->>Engine: compile(mvelExpression)
-            Note over Engine: Strip literals, block unsafe classes/loops/assignments, compile AST
-            Engine-->>RuleSvc: CompiledRule
-        end
-        alt Persist Mutation (create / update / enable / disable / delete)
-            RuleSvc->>Store: create / update / setEnabled / delete
-            Store->>CSV: Atomic temp-file write + move to owning CSV (default: alert-rules.csv)
-            Store->>Store: Swap RuleCacheSnapshot, refresh fingerprint & publish AlertRuleChangedEvent
-            Store-->>RuleSvc: Updated AlertRule
-            RuleSvc-->>Controller: AlertRuleResponse (201 / 200 / 204)
-        else Read, Cache Status, Validate, or Dry-Run Evaluate
-            RuleSvc-->>Controller: AlertRuleResponse(s) / CacheStatus / RuleValidateResponse / RuleEvaluateResponse
-        end
-        Controller-->>Caller: JSON Response (or 400 UNSAFE_MVEL_EXPRESSION / 409 CONFLICT / 404 NOT_FOUND)
-    end
-```
-
----
-
-## 12. REAL-TIME MVEL ALERT EVALUATION & DUAL STORAGE
-
-```mermaid
-sequenceDiagram
-    participant MQTT as TelemetryProcessingService
-    participant Snap as DeviceSnapshotCache
-    participant Eval as AlertEvaluationService
-    participant Engine as MvelRuleEngine
-    participant Disp as AlertStorageDispatcher
-    participant PG as PostgreSQL (alert_events)
-    participant Influx as InfluxDB 3 Core (asset_alerts)
-
-    MQTT->>Snap: mergeAndGetTransition(deviceKey, incoming, ts)
-    Snap-->>MQTT: MergeResult(currentTags, previousTags)
-    MQTT->>Eval: evaluate(deviceKey, mode, currentTags, previousTags, ts) [fault-isolated]
-    Eval->>Eval: Load enabled rules for (channel, asset) from in-memory CsvAlertRuleStore via AlertRuleService
-    loop Each enabled rule
-        Eval->>Engine: evaluate(compiledRule, currentTags, previousTags, metadata + helpers)
-        Engine-->>Eval: boolean matched
-        alt matched == true AND (new firing OR cooldownSeconds elapsed)
-            Eval->>Engine: renderMessage(template, ruleName, channel, asset, currentTags)
-            Eval->>Disp: recordTriggeredAlert(rule, publishMode, message, snapshot, ts)
-            opt alerts.storage.postgres-alerts-enabled = true
-                Disp->>PG: INSERT AlertEventEntity (status = OPEN)
-            end
-            opt alerts.storage.influxdb-alerts-enabled = true
-                Disp->>Influx: writePoint(asset_alerts, tags + fields, status = OPEN, ts)
-            end
-        else matched == false AND rule.autoResolve == true AND previously firing
-            Eval->>Disp: recordResolvedAlert(rule, publishMode, snapshot, ts)
-            opt postgres-alerts-enabled = true
-                Disp->>PG: UPDATE active OPEN/ACKNOWLEDGED -> RESOLVED (resolvedAt = ts)
-            end
-            opt influxdb-alerts-enabled = true
-                Disp->>Influx: writePoint(asset_alerts, status = RESOLVED, ts)
-            end
-        end
-    end
-    Note over PG,Influx: Operators inspect/acknowledge/resolve via GET/PUT /api/alerts (PostgreSQL) & /api/alerts/timeseries
-```
-
----
-
-## 13. DYNAMIC PER-FILE CSV FILTERING VIA MVEL
-
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Controller as TelemetryController
-    participant RuleSvc as AlertRuleService
-    participant InfluxSvc as InfluxDbTelemetryService
-    participant FilterSvc as CsvFilterService
-    participant Engine as MvelRuleEngine
-
-    alt Mode A: Query InfluxDB 3 + Filter (GET /export/csv?expression=... or POST /export/csv/filtered)
-        Caller->>Controller: Request with filter (expression | conditionGroup | ruleId) + time window
-        Controller->>RuleSvc: resolveDynamicExpression(expression, conditionGroup, ruleId)
-        RuleSvc-->>Controller: Resolved MVEL expression
-        Controller->>InfluxSvc: queryForExport(channel, device, mode, range/start/stop, limit)
-        InfluxSvc-->>Controller: Raw telemetry rows
-        Controller->>FilterSvc: filterRows(rows, resolvedExpr)
-        FilterSvc->>Engine: compile(resolvedExpr) + evaluate per row (with tags + prev)
-        FilterSvc-->>Controller: Matched rows
-        Controller-->>Caller: 200 OK (text/csv *_filtered.csv + X-Total-Rows / X-Matched-Rows)
-    else Mode B: Upload CSV File + Filter (POST /api/telemetry/filter/csv)
-        Caller->>Controller: Multipart CSV file + per-file filter (expression | conditionGroupJson | ruleId)
-        Controller->>RuleSvc: resolveDynamicExpression(...)
-        RuleSvc-->>Controller: Resolved MVEL expression
-        Controller->>FilterSvc: filterCsv(reader, writer, resolvedExpr)
-        FilterSvc->>Engine: compile(resolvedExpr)
-        loop Each RFC-4180 CSV row
-            Note over FilterSvc: Coerce numeric/boolean strings so > and < compare numerically
-            FilterSvc->>Engine: evaluate(compiled, rowVars, prevRowVars, metadata)
-            alt matched == true
-                FilterSvc->>FilterSvc: Write original row to output CSV writer
-            end
-        end
-        FilterSvc-->>Controller: FilterResult(totalRows, matchedRows)
-        Controller-->>Caller: 200 OK (New filtered text/csv file + X-Total-Rows / X-Matched-Rows)
-    end
-```
-
----

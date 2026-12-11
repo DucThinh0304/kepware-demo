@@ -1,5 +1,11 @@
 package com.fpt.kepware.service.alert;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -13,17 +19,23 @@ import java.util.stream.Stream;
 import com.fpt.kepware.config.AlertProperties;
 import com.fpt.kepware.dto.alert.AlertSeverity;
 import com.fpt.kepware.dto.alert.AlertStatus;
+import com.fpt.kepware.service.BatchWriter;
 import com.fpt.kepware.service.InfluxDbTelemetryService;
 import com.influxdb.v3.client.InfluxDBClient;
 import com.influxdb.v3.client.Point;
 
+import jakarta.annotation.PreDestroy;
+
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
  * Stores and queries time-series alert events in InfluxDB 3 Core (default table: asset_alerts),
- * sharing the existing InfluxDB 3 connection from {@link InfluxDbTelemetryService}.
+ * sharing the existing InfluxDB 3 connection from {@link InfluxDbTelemetryService} and using a
+ * retryable {@link BatchWriter} with {@code .lp} dead-letter fallback so alerts never drop.
  */
 @Service
 public class InfluxDbAlertStorageService {
@@ -35,9 +47,12 @@ public class InfluxDbAlertStorageService {
 
     private final InfluxDbTelemetryService telemetryService;
     private final AlertProperties alertProperties;
+    private final Path deadLetterFile;
+    private final @Nullable BatchWriter<Point> batchWriter;
 
     private final AtomicLong alertWrites = new AtomicLong();
     private final AtomicLong failedWrites = new AtomicLong();
+    private final AtomicLong deadLetteredWrites = new AtomicLong();
 
     public record AlertPointPayload(
             Long ruleId,
@@ -54,11 +69,36 @@ public class InfluxDbAlertStorageService {
     ) {
     }
 
+    @Autowired
     public InfluxDbAlertStorageService(
             InfluxDbTelemetryService telemetryService,
             AlertProperties alertProperties) {
+        this(telemetryService, alertProperties, 500, 30_000, 1000);
+    }
+
+    public InfluxDbAlertStorageService(
+            InfluxDbTelemetryService telemetryService,
+            AlertProperties alertProperties,
+            long initialBackoffMs,
+            long maxBackoffMs,
+            long flushIntervalMs) {
         this.telemetryService = telemetryService;
         this.alertProperties = alertProperties;
+        this.deadLetterFile = Path.of(alertProperties.storage().influxDeadLetterFile());
+        if (isActive()) {
+            this.batchWriter = new BatchWriter<>(
+                    "influx-alert-writer",
+                    500,
+                    50,
+                    flushIntervalMs,
+                    1000,
+                    p -> 1,
+                    this::writeAlertBatch,
+                    initialBackoffMs,
+                    maxBackoffMs);
+        } else {
+            this.batchWriter = null;
+        }
     }
 
     public boolean isActive() {
@@ -68,34 +108,60 @@ public class InfluxDbAlertStorageService {
     }
 
     public void writeAlert(AlertPointPayload payload) {
-        if (!isActive()) {
+        if (!isActive() || batchWriter == null) {
             return;
         }
         Point point = buildAlertPoint(payload);
-        try {
-            telemetryService.getClient().writePoint(point);
-            alertWrites.incrementAndGet();
-            log.atInfo()
-                    .addKeyValue("event", "influxdb_alert_written")
-                    .addKeyValue("table", getTable())
-                    .addKeyValue("ruleId", payload.ruleId())
-                    .addKeyValue("asset", payload.channelName() + "." + payload.assetName())
-                    .addKeyValue("status", payload.status())
-                    .log("Alert event persisted to InfluxDB 3");
-        } catch (Exception e) {
-            failedWrites.incrementAndGet();
-            log.atError()
-                    .addKeyValue("event", "influxdb_alert_write_failed")
-                    .addKeyValue("ruleId", payload.ruleId())
-                    .addKeyValue("asset", payload.channelName() + "." + payload.assetName())
-                    .addKeyValue("error", e.getMessage())
-                    .log("Failed to write alert event to InfluxDB 3");
+        if (!batchWriter.add(point)) {
+            log.warn("InfluxDB alert writer is shutting down; alert ruleId={} not queued", payload.ruleId());
         }
+    }
+
+    private void writeAlertBatch(List<Point> points) {
+        if (points.isEmpty()) {
+            return;
+        }
+        InfluxDBClient client = telemetryService.getClient();
+        if (client == null) {
+            throw new IllegalStateException("InfluxDB 3 client unavailable");
+        }
+        try {
+            client.writePoints(points);
+            alertWrites.addAndGet(points.size());
+            log.atDebug()
+                    .addKeyValue("event", "influxdb_alerts_written")
+                    .addKeyValue("table", getTable())
+                    .addKeyValue("count", points.size())
+                    .log("Persisted alert batch to InfluxDB 3");
+        } catch (RuntimeException e) {
+            failedWrites.addAndGet(points.size());
+            if (!InfluxDbTelemetryService.isRejectedData(e)) {
+                throw e;
+            }
+            deadLetterAlerts(points, e);
+        }
+    }
+
+    private synchronized void deadLetterAlerts(List<Point> points, Exception cause) {
+        List<String> lines = points.stream().map(Point::toLineProtocol).toList();
+        try {
+            Path parent = deadLetterFile.toAbsolutePath().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.write(deadLetterFile, lines, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException io) {
+            throw new UncheckedIOException("Cannot write alert dead-letter file " + deadLetterFile, io);
+        }
+        deadLetteredWrites.addAndGet(points.size());
+        log.error("InfluxDB 3 rejected {} alert point(s); saved to {}: {}",
+                points.size(), deadLetterFile.toAbsolutePath(), cause.getMessage());
     }
 
     public Point buildAlertPoint(AlertPointPayload payload) {
         String table = requireSafeIdentifier(getTable(), "influxdbTable");
-        Point point = Point.measurement(table)
+        return Point.measurement(table)
                 .setTag("channel", payload.channelName())
                 .setTag("device", payload.assetName())
                 .setTag("rule_id", String.valueOf(payload.ruleId()))
@@ -107,7 +173,6 @@ public class InfluxDbAlertStorageService {
                 .setField("mvel_expression", payload.mvelExpression() == null ? "" : payload.mvelExpression())
                 .setField("snapshot_json", payload.signalSnapshotJson() == null ? "{}" : payload.signalSnapshotJson())
                 .setTimestamp(payload.eventTimestamp() == null ? Instant.now() : payload.eventTimestamp());
-        return point;
     }
 
     public List<Map<String, Object>> queryAlerts(
@@ -259,5 +324,20 @@ public class InfluxDbAlertStorageService {
 
     public long getFailedWrites() {
         return failedWrites.get();
+    }
+
+    public long getDeadLetteredWrites() {
+        return deadLetteredWrites.get();
+    }
+
+    public int getQueuedAlerts() {
+        return batchWriter != null ? batchWriter.queuedCount() : 0;
+    }
+
+    @PreDestroy
+    public void close() {
+        if (batchWriter != null) {
+            batchWriter.close();
+        }
     }
 }

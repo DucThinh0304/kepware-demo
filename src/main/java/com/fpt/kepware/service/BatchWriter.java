@@ -23,7 +23,7 @@ import org.slf4j.LoggerFactory;
  *       until it succeeds or the writer is closed. The sink must handle unretryable data itself.</li>
  * </ul>
  */
-final class BatchWriter<T> implements AutoCloseable {
+public final class BatchWriter<T> implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(BatchWriter.class);
     private static final long SHUTDOWN_WAIT_MS = 10_000;
@@ -41,13 +41,13 @@ final class BatchWriter<T> implements AutoCloseable {
     private final Thread worker;
     private volatile boolean running = true;
 
-    BatchWriter(String name, int maxWeight, int maxItems, long flushIntervalMs, int queueCapacity,
-                ToIntFunction<T> weight, Consumer<List<T>> sink) {
+    public BatchWriter(String name, int maxWeight, int maxItems, long flushIntervalMs, int queueCapacity,
+                       ToIntFunction<T> weight, Consumer<List<T>> sink) {
         this(name, maxWeight, maxItems, flushIntervalMs, queueCapacity, weight, sink, 500, 30_000);
     }
 
-    BatchWriter(String name, int maxWeight, int maxItems, long flushIntervalMs, int queueCapacity,
-                ToIntFunction<T> weight, Consumer<List<T>> sink, long initialBackoffMs, long maxBackoffMs) {
+    public BatchWriter(String name, int maxWeight, int maxItems, long flushIntervalMs, int queueCapacity,
+                       ToIntFunction<T> weight, Consumer<List<T>> sink, long initialBackoffMs, long maxBackoffMs) {
         if (maxWeight < 1 || maxItems < 1 || flushIntervalMs < 1 || queueCapacity < maxItems) {
             throw new IllegalArgumentException("Invalid batch config: max-size=" + maxWeight
                     + ", max-messages=" + maxItems + ", flush-interval-ms=" + flushIntervalMs
@@ -70,7 +70,7 @@ final class BatchWriter<T> implements AutoCloseable {
      *
      * @return false if the writer is closing and the item was NOT accepted (caller must not ack it)
      */
-    boolean add(T item) {
+    public boolean add(T item) {
         try {
             while (running) {
                 if (queue.offer(item, OFFER_POLL_MS, TimeUnit.MILLISECONDS)) {
@@ -83,11 +83,11 @@ final class BatchWriter<T> implements AutoCloseable {
         return false;
     }
 
-    int queuedCount() {
+    public int queuedCount() {
         return queue.size();
     }
 
-    long failedAttempts() {
+    public long failedAttempts() {
         return failedAttempts.get();
     }
 

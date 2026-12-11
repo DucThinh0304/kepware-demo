@@ -18,25 +18,32 @@ import com.fpt.kepware.dto.alert.AlertRule;
 import com.fpt.kepware.dto.alert.AlertSeverity;
 import com.fpt.kepware.dto.alert.AlertStatus;
 import com.fpt.kepware.entity.AlertEventEntity;
+import com.fpt.kepware.entity.AlertOutboxEntity;
 import com.fpt.kepware.exception.AlertRuleException;
 import com.fpt.kepware.repository.AlertEventRepository;
+import com.fpt.kepware.repository.AlertOutboxRepository;
+import com.fpt.kepware.service.alert.AlertDiskSpool.PendingAlertOp;
 import com.fpt.kepware.service.alert.InfluxDbAlertStorageService.AlertPointPayload;
 
 import jakarta.persistence.criteria.Predicate;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Dual-sink alert persistence dispatcher (PostgreSQL operational lifecycle + InfluxDB 3 time-series stream).
  * Each sink is independently toggleable via {@code alerts.storage.*} and fault-isolated.
+ * Failed PostgreSQL writes spool to {@link AlertDiskSpool} and drain via {@code alert_outbox} on recovery.
  */
 @Service
 public class AlertStorageDispatcher {
@@ -45,11 +52,17 @@ public class AlertStorageDispatcher {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
     private static final List<AlertStatus> ACTIVE_STATUSES = List.of(AlertStatus.OPEN, AlertStatus.ACKNOWLEDGED);
+    private static final String OP_TRIGGER = "TRIGGER";
+    private static final String OP_RESOLVE = "RESOLVE";
+    private static final String STATUS_PENDING = "PENDING";
+    private static final String STATUS_COMPLETED = "COMPLETED";
 
     private final AlertProperties alertProperties;
     private final AlertEventRepository alertEventRepository;
     private final InfluxDbAlertStorageService influxAlertStorage;
     private final ObjectMapper objectMapper;
+    private final @Nullable AlertDiskSpool alertDiskSpool;
+    private final @Nullable AlertOutboxRepository alertOutboxRepository;
 
     private final AtomicLong postgresWrites = new AtomicLong();
     private final AtomicLong postgresFailures = new AtomicLong();
@@ -59,10 +72,23 @@ public class AlertStorageDispatcher {
             AlertEventRepository alertEventRepository,
             InfluxDbAlertStorageService influxAlertStorage,
             ObjectMapper objectMapper) {
+        this(alertProperties, alertEventRepository, influxAlertStorage, objectMapper, null, null);
+    }
+
+    @Autowired
+    public AlertStorageDispatcher(
+            AlertProperties alertProperties,
+            AlertEventRepository alertEventRepository,
+            InfluxDbAlertStorageService influxAlertStorage,
+            ObjectMapper objectMapper,
+            @Nullable AlertDiskSpool alertDiskSpool,
+            @Nullable AlertOutboxRepository alertOutboxRepository) {
         this.alertProperties = alertProperties;
         this.alertEventRepository = alertEventRepository;
         this.influxAlertStorage = influxAlertStorage;
         this.objectMapper = objectMapper;
+        this.alertDiskSpool = alertDiskSpool;
+        this.alertOutboxRepository = alertOutboxRepository;
     }
 
     /**
@@ -79,21 +105,10 @@ public class AlertStorageDispatcher {
 
         if (alertProperties.storage().postgresAlertsEnabled()) {
             try {
-                AlertEventEntity entity = new AlertEventEntity();
-                entity.setRuleId(rule.id());
-                entity.setRuleName(rule.name());
-                entity.setChannelName(rule.channelName());
-                entity.setAssetName(rule.assetName());
-                entity.setPublishMode(publishMode);
-                entity.setSeverity(rule.severity());
-                entity.setStatus(AlertStatus.OPEN);
-                entity.setMessage(renderedMessage);
-                entity.setMvelExpression(rule.mvelExpression());
-                entity.setSignalSnapshotJson(snapshotJson);
-                entity.setTriggeredAt(triggeredAt);
-
-                AlertEventEntity saved = alertEventRepository.save(entity);
-                savedAlertId = saved.getId();
+                savedAlertId = persistTrigger(
+                        rule.id(), rule.name(), rule.channelName(), rule.assetName(),
+                        publishMode, rule.severity(), renderedMessage, rule.mvelExpression(),
+                        snapshotJson, triggeredAt);
                 postgresWrites.incrementAndGet();
             } catch (DataIntegrityViolationException e) {
                 // Same rule + asset + event time already stored: a replay, not a new alert. Skip both sinks.
@@ -110,7 +125,11 @@ public class AlertStorageDispatcher {
                         .addKeyValue("event", "postgres_alert_write_failed")
                         .addKeyValue("ruleId", rule.id())
                         .addKeyValue("error", e.getMessage())
-                        .log("Failed to persist triggered alert to PostgreSQL");
+                        .log("Failed to persist triggered alert to PostgreSQL; spooling for retry");
+                spoolOperation(new PendingAlertOp(
+                        OP_TRIGGER, rule.id(), rule.name(), rule.channelName(), rule.assetName(),
+                        publishMode, rule.severity(), renderedMessage, rule.mvelExpression(),
+                        snapshotJson, triggeredAt));
             }
         }
 
@@ -146,15 +165,7 @@ public class AlertStorageDispatcher {
 
         if (alertProperties.storage().postgresAlertsEnabled()) {
             try {
-                List<AlertEventEntity> activeAlerts = alertEventRepository
-                        .findByRuleIdAndChannelNameAndAssetNameAndStatusInOrderByTriggeredAtDesc(
-                                rule.id(), rule.channelName(), rule.assetName(), ACTIVE_STATUSES);
-                if (!activeAlerts.isEmpty()) {
-                    for (AlertEventEntity alert : activeAlerts) {
-                        alert.setStatus(AlertStatus.RESOLVED);
-                        alert.setResolvedAt(resolvedAt);
-                    }
-                    alertEventRepository.saveAll(activeAlerts);
+                if (persistResolve(rule.id(), rule.channelName(), rule.assetName(), resolvedAt)) {
                     postgresWrites.incrementAndGet();
                 }
             } catch (Exception e) {
@@ -163,7 +174,11 @@ public class AlertStorageDispatcher {
                         .addKeyValue("event", "postgres_alert_resolve_failed")
                         .addKeyValue("ruleId", rule.id())
                         .addKeyValue("error", e.getMessage())
-                        .log("Failed to auto-resolve alert in PostgreSQL");
+                        .log("Failed to auto-resolve alert in PostgreSQL; spooling for retry");
+                spoolOperation(new PendingAlertOp(
+                        OP_RESOLVE, rule.id(), rule.name(), rule.channelName(), rule.assetName(),
+                        publishMode, rule.severity(), resolvedMessage, rule.mvelExpression(),
+                        snapshotJson, resolvedAt));
             }
         }
 
@@ -181,6 +196,182 @@ public class AlertStorageDispatcher {
                     snapshotJson,
                     resolvedAt));
         }
+    }
+
+    /**
+     * Drains spooled disk alerts and pending {@code alert_outbox} rows into PostgreSQL.
+     *
+     * @return number of pending alert operations applied or retired during this pass
+     */
+    @Scheduled(fixedDelay = 5000)
+    public int drainPendingAlerts() {
+        if (!alertProperties.enabled() || !alertProperties.storage().postgresAlertsEnabled()) {
+            return 0;
+        }
+        int drained = 0;
+
+        if (alertDiskSpool != null) {
+            List<PendingAlertOp> spooled = alertDiskSpool.readAll();
+            if (!spooled.isEmpty()) {
+                List<PendingAlertOp> remaining = new ArrayList<>();
+                boolean dbDown = false;
+                for (int i = 0; i < spooled.size(); i++) {
+                    PendingAlertOp op = spooled.get(i);
+                    if (dbDown) {
+                        remaining.add(op);
+                        continue;
+                    }
+                    try {
+                        applyPendingOp(op);
+                        postgresWrites.incrementAndGet();
+                        drained++;
+                    } catch (DataIntegrityViolationException dup) {
+                        // Already stored in alert_events (idempotent key matched)
+                        drained++;
+                    } catch (Exception ex) {
+                        // Try recording in alert_outbox if Postgres is reachable for outbox, else keep on disk
+                        if (!enqueueToDbOutbox(op, ex.getMessage())) {
+                            dbDown = true;
+                            remaining.add(op);
+                        } else {
+                            drained++;
+                        }
+                    }
+                }
+                alertDiskSpool.replaceAll(remaining);
+            }
+        }
+
+        if (alertOutboxRepository != null) {
+            try {
+                List<AlertOutboxEntity> pendingRows = alertOutboxRepository
+                        .findByStatusAndNextRetryAtLessThanEqualOrderByIdAsc(STATUS_PENDING, Instant.now());
+                for (AlertOutboxEntity row : pendingRows) {
+                    try {
+                        applyOutboxEntity(row);
+                        row.setStatus(STATUS_COMPLETED);
+                        alertOutboxRepository.save(row);
+                        postgresWrites.incrementAndGet();
+                        drained++;
+                    } catch (DataIntegrityViolationException dup) {
+                        row.setStatus(STATUS_COMPLETED);
+                        alertOutboxRepository.save(row);
+                        drained++;
+                    } catch (Exception ex) {
+                        int attempts = row.getAttempts() + 1;
+                        row.setAttempts(attempts);
+                        row.setLastError(ex.getMessage());
+                        long delaySec = Math.min(60L, 5L * (1L << Math.min(4, attempts - 1)));
+                        row.setNextRetryAt(Instant.now().plusSeconds(delaySec));
+                        alertOutboxRepository.save(row);
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Skipping alert_outbox drain pass: {}", e.getMessage());
+            }
+        }
+
+        return drained;
+    }
+
+    private void spoolOperation(PendingAlertOp op) {
+        if (alertDiskSpool != null) {
+            try {
+                alertDiskSpool.append(op);
+            } catch (Exception spoolErr) {
+                log.error("Failed to append alert to disk spool: {}", spoolErr.getMessage());
+            }
+        }
+    }
+
+    private boolean enqueueToDbOutbox(PendingAlertOp op, String errorMessage) {
+        if (alertOutboxRepository == null) {
+            return false;
+        }
+        try {
+            AlertOutboxEntity entity = new AlertOutboxEntity();
+            entity.setOperationType(op.operationType());
+            entity.setRuleId(op.ruleId());
+            entity.setRuleName(op.ruleName());
+            entity.setChannelName(op.channelName());
+            entity.setAssetName(op.assetName());
+            entity.setPublishMode(op.publishMode());
+            entity.setSeverity(op.severity());
+            entity.setMessage(op.message());
+            entity.setMvelExpression(op.mvelExpression());
+            entity.setSignalSnapshotJson(op.signalSnapshotJson());
+            entity.setEventTimestamp(op.eventTimestamp());
+            entity.setStatus(STATUS_PENDING);
+            entity.setAttempts(1);
+            entity.setLastError(errorMessage);
+            entity.setCreatedAt(Instant.now());
+            entity.setNextRetryAt(Instant.now().plusSeconds(5));
+            alertOutboxRepository.save(entity);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void applyPendingOp(PendingAlertOp op) {
+        if (OP_RESOLVE.equals(op.operationType())) {
+            persistResolve(op.ruleId(), op.channelName(), op.assetName(), op.eventTimestamp());
+        } else {
+            persistTrigger(op.ruleId(), op.ruleName(), op.channelName(), op.assetName(),
+                    op.publishMode(), op.severity(), op.message(), op.mvelExpression(),
+                    op.signalSnapshotJson(), op.eventTimestamp());
+        }
+    }
+
+    private void applyOutboxEntity(AlertOutboxEntity row) {
+        if (OP_RESOLVE.equals(row.getOperationType())) {
+            persistResolve(row.getRuleId(), row.getChannelName(), row.getAssetName(), row.getEventTimestamp());
+        } else {
+            persistTrigger(row.getRuleId(), row.getRuleName(), row.getChannelName(), row.getAssetName(),
+                    row.getPublishMode(), row.getSeverity(), row.getMessage(), row.getMvelExpression(),
+                    row.getSignalSnapshotJson(), row.getEventTimestamp());
+        }
+    }
+
+    private Long persistTrigger(
+            Long ruleId,
+            String ruleName,
+            String channelName,
+            String assetName,
+            String publishMode,
+            AlertSeverity severity,
+            String renderedMessage,
+            String mvelExpression,
+            String snapshotJson,
+            Instant triggeredAt) {
+        AlertEventEntity entity = new AlertEventEntity();
+        entity.setRuleId(ruleId);
+        entity.setRuleName(ruleName);
+        entity.setChannelName(channelName);
+        entity.setAssetName(assetName);
+        entity.setPublishMode(publishMode);
+        entity.setSeverity(severity);
+        entity.setStatus(AlertStatus.OPEN);
+        entity.setMessage(renderedMessage);
+        entity.setMvelExpression(mvelExpression);
+        entity.setSignalSnapshotJson(snapshotJson);
+        entity.setTriggeredAt(triggeredAt);
+        return alertEventRepository.save(entity).getId();
+    }
+
+    private boolean persistResolve(Long ruleId, String channelName, String assetName, Instant resolvedAt) {
+        List<AlertEventEntity> activeAlerts = alertEventRepository
+                .findByRuleIdAndChannelNameAndAssetNameAndStatusInOrderByTriggeredAtDesc(
+                        ruleId, channelName, assetName, ACTIVE_STATUSES);
+        if (activeAlerts.isEmpty()) {
+            return false;
+        }
+        for (AlertEventEntity alert : activeAlerts) {
+            alert.setStatus(AlertStatus.RESOLVED);
+            alert.setResolvedAt(resolvedAt);
+        }
+        alertEventRepository.saveAll(activeAlerts);
+        return true;
     }
 
     @Transactional(readOnly = true)
@@ -359,6 +550,19 @@ public class AlertStorageDispatcher {
 
     public long getInfluxFailures() {
         return influxAlertStorage.getFailedWrites();
+    }
+
+    public long getOutboxPendingCount() {
+        long diskCount = alertDiskSpool != null ? alertDiskSpool.pendingCount() : 0L;
+        long dbCount = 0L;
+        if (alertOutboxRepository != null) {
+            try {
+                dbCount = alertOutboxRepository.countByStatus(STATUS_PENDING);
+            } catch (Exception ignored) {
+                // Postgres unreachable
+            }
+        }
+        return diskCount + dbCount;
     }
 
     private AlertEventResponse toResponse(AlertEventEntity entity) {

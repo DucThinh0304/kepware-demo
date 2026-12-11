@@ -101,6 +101,8 @@ public class TelemetryController {
         status.put("influxDbTable", influxDb.getTable());
         status.put("messagesReceived", processor.getMessagesReceived());
         status.put("skippedIncomplete", processor.getSkippedIncomplete());
+        status.put("rawDeadLettered", processor.getRawDeadLettered());
+        status.put("syncLagMs", processor.getSyncLagMs());
         status.put("cycleWrites", influxDb.getCycleWrites());
         status.put("onChangeWrites", influxDb.getOnChangeWrites());
         status.put("failedWrites", influxDb.getFailedWrites());

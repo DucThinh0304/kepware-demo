@@ -1,8 +1,12 @@
 package com.fpt.kepware.service;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -14,8 +18,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Parses Kepware IoT Gateway standard (narrow) MQTT JSON payloads:
- * {"timestamp": 1700000000000, "values": [{"id": "Channel.Device.Group.Tag", "v": 42, "q": true, "t": 1700000000000}]}
+ * Parses Kepware IoT Gateway standard (narrow) MQTT JSON payloads as well as
+ * ThingWorx / Relay MQTT JSON payloads (values-by-name or properties/tags object),
+ * preserving full backward compatibility.
  */
 @Component
 public class KepwarePayloadParser {
@@ -37,7 +42,10 @@ public class KepwarePayloadParser {
     public record TagReading(String tagName, Object value, boolean goodQuality, long timestampMs) {
     }
 
-    public record ParsedPayload(long batchTimestampMs, Map<DeviceKey, List<TagReading>> readingsByDevice) {
+    public record ParsedPayload(long batchTimestampMs, Map<DeviceKey, List<TagReading>> readingsByDevice, boolean replayed) {
+        public ParsedPayload(long batchTimestampMs, Map<DeviceKey, List<TagReading>> readingsByDevice) {
+            this(batchTimestampMs, readingsByDevice, false);
+        }
     }
 
     public ParsedPayload parse(String rawJson) {
@@ -47,50 +55,207 @@ public class KepwarePayloadParser {
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("Invalid Kepware MQTT JSON payload", e);
         }
-
-        long batchTimestamp = root.path("timestamp").asLong(System.currentTimeMillis());
-        JsonNode valuesNode = root.path("values");
-        Map<DeviceKey, List<TagReading>> byDevice = new LinkedHashMap<>();
-
-        if (!valuesNode.isArray()) {
-            log.warn("Kepware MQTT payload has no 'values' array: {}", rawJson);
-            return new ParsedPayload(batchTimestamp, byDevice);
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("Invalid Kepware MQTT JSON payload: expected JSON object");
         }
 
+        long batchTimestamp = parseTimestampMs(root.get("timestamp"), System.currentTimeMillis());
+        boolean replayed = root.path("replay").asBoolean(false);
+        Map<DeviceKey, List<TagReading>> byDevice = new LinkedHashMap<>();
+
+        JsonNode valuesNode = root.get("values");
+        if (valuesNode != null && valuesNode.isArray()) {
+            DeviceKey rootDevice = resolveRootDeviceKey(root);
+            parseValuesArray(valuesNode, rootDevice, batchTimestamp, byDevice);
+            return new ParsedPayload(batchTimestamp, byDevice, replayed);
+        }
+
+        JsonNode mapNode = root.has("properties") ? root.get("properties") : root.get("tags");
+        if (mapNode != null && mapNode.isObject()) {
+            DeviceKey rootDevice = resolveRootDeviceKey(root);
+            if (rootDevice == null) {
+                log.warn("ThingWorx/Relay MQTT payload has 'properties'/'tags' but no channel+device or thingName: {}", rawJson);
+                return new ParsedPayload(batchTimestamp, byDevice, replayed);
+            }
+            parseObjectProperties(mapNode, rootDevice, batchTimestamp, byDevice);
+            return new ParsedPayload(batchTimestamp, byDevice, replayed);
+        }
+
+        log.warn("Kepware/ThingWorx MQTT payload has neither 'values' array nor 'properties'/'tags' object: {}", rawJson);
+        return new ParsedPayload(batchTimestamp, byDevice, replayed);
+    }
+
+    private void parseValuesArray(
+            JsonNode valuesNode,
+            DeviceKey rootDevice,
+            long batchTimestamp,
+            Map<DeviceKey, List<TagReading>> byDevice) {
         for (JsonNode item : valuesNode) {
+            if (!item.isObject()) {
+                continue;
+            }
+            DeviceKey deviceKey;
+            String tagName;
             String id = item.path("id").asText(null);
-            if (id == null || id.isBlank()) {
-                continue;
-            }
-            String[] parts = id.split("\\.");
-            if (parts.length < 3) {
-                log.warn("Skipping tag id with unexpected format (expected Channel.Device.[Group.]Tag): {}", id);
-                continue;
+            if (id != null && !id.isBlank()) {
+                String[] parts = id.split("\\.");
+                if (parts.length < 3) {
+                    log.warn("Skipping tag id with unexpected format (expected Channel.Device.[Group.]Tag): {}", id);
+                    continue;
+                }
+                deviceKey = new DeviceKey(parts[0], parts[1]);
+                tagName = parts[parts.length - 1];
+            } else {
+                String name = textOf(item, "name", "tag");
+                if (name == null || rootDevice == null) {
+                    continue;
+                }
+                deviceKey = rootDevice;
+                tagName = lastSegment(name);
             }
 
-            DeviceKey deviceKey = new DeviceKey(parts[0], parts[1]);
-            String tagName = parts[parts.length - 1];
-            long itemTimestamp = item.path("t").asLong(batchTimestamp);
-
-            // Bad quality is forwarded (value=null) so the snapshot cache drops the stale last-known value.
-            if (!item.path("q").asBoolean(true)) {
-                log.debug("Bad-quality reading for tag {}", id);
+            long itemTimestamp = parseTimestampMs(firstPresent(item, "t", "timestamp"), batchTimestamp);
+            boolean goodQuality = parseQuality(firstPresent(item, "q", "quality"));
+            if (!goodQuality) {
+                log.debug("Bad-quality reading for tag {}.{}", deviceKey.fullName(), tagName);
                 byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
                         .add(new TagReading(tagName, null, false, itemTimestamp));
                 continue;
             }
 
-            JsonNode valueNode = item.get("v");
+            JsonNode valueNode = firstPresent(item, "v", "value");
             if (valueNode == null || valueNode.isNull()) {
-                log.debug("Skipping null value for tag {}", id);
+                log.debug("Skipping null value for tag {}.{}", deviceKey.fullName(), tagName);
                 continue;
             }
 
             byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
                     .add(new TagReading(tagName, extractValue(valueNode), true, itemTimestamp));
         }
+    }
 
-        return new ParsedPayload(batchTimestamp, byDevice);
+    private void parseObjectProperties(
+            JsonNode mapNode,
+            DeviceKey deviceKey,
+            long batchTimestamp,
+            Map<DeviceKey, List<TagReading>> byDevice) {
+        Iterator<String> fieldNames = mapNode.fieldNames();
+        while (fieldNames.hasNext()) {
+            String rawKey = fieldNames.next();
+            String tagName = lastSegment(rawKey);
+            if (tagName.isBlank()) {
+                continue;
+            }
+            JsonNode propNode = mapNode.get(rawKey);
+            if (propNode == null || propNode.isNull()) {
+                continue;
+            }
+            if (propNode.isObject()) {
+                long itemTs = parseTimestampMs(firstPresent(propNode, "t", "timestamp"), batchTimestamp);
+                boolean goodQuality = parseQuality(firstPresent(propNode, "q", "quality"));
+                if (!goodQuality) {
+                    byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
+                            .add(new TagReading(tagName, null, false, itemTs));
+                    continue;
+                }
+                JsonNode valueNode = firstPresent(propNode, "v", "value");
+                if (valueNode == null || valueNode.isNull()) {
+                    continue;
+                }
+                byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
+                        .add(new TagReading(tagName, extractValue(valueNode), true, itemTs));
+            } else {
+                byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
+                        .add(new TagReading(tagName, extractValue(propNode), true, batchTimestamp));
+            }
+        }
+    }
+
+    private static DeviceKey resolveRootDeviceKey(JsonNode root) {
+        String channel = textOf(root, "channel");
+        String device = textOf(root, "device");
+        if (channel != null && device != null) {
+            return new DeviceKey(channel, device);
+        }
+        String thingName = textOf(root, "thingName");
+        if (thingName != null) {
+            int dot = thingName.indexOf('.');
+            if (dot > 0 && dot < thingName.length() - 1) {
+                return new DeviceKey(thingName.substring(0, dot).trim(), thingName.substring(dot + 1).trim());
+            }
+        }
+        return null;
+    }
+
+    private static long parseTimestampMs(JsonNode node, long fallback) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return fallback;
+        }
+        if (node.isNumber()) {
+            return node.asLong(fallback);
+        }
+        if (node.isTextual()) {
+            String raw = node.textValue().trim();
+            if (raw.isEmpty()) {
+                return fallback;
+            }
+            try {
+                return Long.parseLong(raw);
+            } catch (NumberFormatException ignored) {
+                try {
+                    return Instant.parse(raw).toEpochMilli();
+                } catch (DateTimeParseException e) {
+                    return fallback;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private static boolean parseQuality(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return true;
+        }
+        if (node.isBoolean()) {
+            return node.booleanValue();
+        }
+        if (node.isNumber()) {
+            return node.intValue() != 0;
+        }
+        if (node.isTextual()) {
+            String text = node.textValue().trim().toUpperCase(Locale.ROOT);
+            if ("BAD".equals(text) || "FALSE".equals(text) || "UNCERTAIN".equals(text) || "0".equals(text)) {
+                return false;
+            }
+            return true;
+        }
+        return true;
+    }
+
+    private static JsonNode firstPresent(JsonNode obj, String... keys) {
+        for (String key : keys) {
+            JsonNode child = obj.get(key);
+            if (child != null && !child.isMissingNode()) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private static String textOf(JsonNode obj, String... keys) {
+        for (String key : keys) {
+            String text = obj.path(key).asText(null);
+            if (text != null && !text.isBlank()) {
+                return text.trim();
+            }
+        }
+        return null;
+    }
+
+    private static String lastSegment(String rawName) {
+        String trimmed = rawName.trim();
+        int idx = trimmed.lastIndexOf('.');
+        return idx >= 0 && idx < trimmed.length() - 1 ? trimmed.substring(idx + 1) : trimmed;
     }
 
     private static Object extractValue(JsonNode node) {

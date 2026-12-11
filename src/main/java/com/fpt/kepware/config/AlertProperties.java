@@ -1,5 +1,6 @@
 package com.fpt.kepware.config;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
@@ -56,11 +57,28 @@ public record AlertProperties(
     public record Storage(
             boolean postgresAlertsEnabled,
             boolean influxdbAlertsEnabled,
-            String influxdbTable
+            String influxdbTable,
+            @Nullable String postgresOutboxFile,
+            @Nullable String influxDeadLetterFile
     ) {
+        public static final String DEFAULT_POSTGRES_OUTBOX_FILE = "./dead-letter/alerts-outbox.jsonl";
+        public static final String DEFAULT_INFLUX_DEAD_LETTER_FILE = "./dead-letter/alerts.lp";
+
+        public Storage(boolean postgresAlertsEnabled, boolean influxdbAlertsEnabled, String influxdbTable) {
+            this(postgresAlertsEnabled, influxdbAlertsEnabled, influxdbTable,
+                    DEFAULT_POSTGRES_OUTBOX_FILE, DEFAULT_INFLUX_DEAD_LETTER_FILE);
+        }
+
+        @ConstructorBinding
         public Storage {
             if (influxdbTable == null || influxdbTable.isBlank()) {
                 influxdbTable = "asset_alerts";
+            }
+            if (postgresOutboxFile == null || postgresOutboxFile.isBlank()) {
+                postgresOutboxFile = DEFAULT_POSTGRES_OUTBOX_FILE;
+            }
+            if (influxDeadLetterFile == null || influxDeadLetterFile.isBlank()) {
+                influxDeadLetterFile = DEFAULT_INFLUX_DEAD_LETTER_FILE;
             }
         }
     }

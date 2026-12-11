@@ -37,6 +37,17 @@ public class AlertEvaluationService {
     private static final class ActiveAlertState {
         private boolean firing;
         private Instant lastTriggeredAt;
+        private Instant lastEvaluatedAt;
+
+        synchronized boolean isStale(Instant eventTime) {
+            return lastEvaluatedAt != null && eventTime != null && eventTime.isBefore(lastEvaluatedAt);
+        }
+
+        synchronized void recordEvaluated(Instant eventTime) {
+            if (eventTime != null && (lastEvaluatedAt == null || eventTime.isAfter(lastEvaluatedAt))) {
+                lastEvaluatedAt = eventTime;
+            }
+        }
 
         synchronized boolean shouldTrigger(Instant now, int cooldownSeconds) {
             if (!firing) {
@@ -85,6 +96,7 @@ public class AlertEvaluationService {
     private final AtomicLong alertsTriggered = new AtomicLong();
     private final AtomicLong alertsResolved = new AtomicLong();
     private final AtomicLong evaluationErrors = new AtomicLong();
+    private final AtomicLong skippedStaleEvaluations = new AtomicLong();
 
     public AlertEvaluationService(
             AlertProperties alertProperties,
@@ -203,6 +215,13 @@ public class AlertEvaluationService {
 
             RuleAssetKey stateKey = new RuleAssetKey(rule.id(), deviceKey.channel(), deviceKey.device());
             ActiveAlertState state = stateTracker.computeIfAbsent(stateKey, k -> new ActiveAlertState());
+            if (state.isStale(eventTime)) {
+                skippedStaleEvaluations.incrementAndGet();
+                log.debug("Skipping stale alert evaluation for rule {} on {} (eventTime={})",
+                        rule.id(), deviceKey.fullName(), eventTime);
+                return;
+            }
+            state.recordEvaluated(eventTime);
 
             if (matched) {
                 if (state.shouldTrigger(eventTime, rule.cooldownSeconds())) {
@@ -272,6 +291,10 @@ public class AlertEvaluationService {
 
     public long getEvaluationErrors() {
         return evaluationErrors.get();
+    }
+
+    public long getSkippedStaleEvaluations() {
+        return skippedStaleEvaluations.get();
     }
 
     public long getActiveFiringCount() {
