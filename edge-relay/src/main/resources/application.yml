@@ -1,0 +1,38 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: edge-relay
+  datasource:
+    url: "${RELAY_DB_URL:jdbc:postgresql://127.0.0.1:5432/relay_db}"
+    username: "${RELAY_DB_USERNAME:postgres}"
+    password: "${RELAY_DB_PASSWORD:admin}"
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+
+edge-relay:
+  poll-interval-ms: 1000
+  publish-interval-ms: 500
+  overlap-seconds: 25
+  retention-days: 7
+  batch-size: 200
+  opcua-enabled: true
+  opcua-endpoint-url: "${OPCUA_ENDPOINT_URL:opc.tcp://127.0.0.1:49320}"
+  opcua-namespace-index: 2
+  opcua-security-policy: "None"
+  opcua-username: "${OPCUA_USERNAME:}"
+  opcua-password: "${OPCUA_PASSWORD:}"
+  opcua-request-timeout-ms: 5000
+  mqtt-enabled: true
+  mqtt-broker-url: "${MQTT_BROKER_URL:tcp://127.0.0.1:1883}"
+  mqtt-client-id: "edge-relay-publisher"
+  mqtt-username: "${MQTT_USERNAME:}"
+  mqtt-password: "${MQTT_PASSWORD:}"
+  mqtt-qos: 1
+  cycle-topic: "kepware/cycle"
+  on-change-topic: "kepware/onchange"
+  cursor-name: "local-mosquitto"

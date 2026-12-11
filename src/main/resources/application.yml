@@ -40,6 +40,33 @@ mqtt:
     - topic: "kepware/onchange"
       mode: ON_CHANGE
   reconnect-delay-ms: 5000
+  external:
+    enabled: "${MQTT_EXTERNAL_ENABLED:false}"
+    broker-url: "${MQTT_EXTERNAL_BROKER_URL:tcp://127.0.0.1:1884}"
+    client-id: "kepware-spring-external-bridge"
+    username: "${MQTT_EXTERNAL_USERNAME:}"
+    password: "${MQTT_EXTERNAL_PASSWORD:}"
+    qos: 1
+    alert-publish-topic: "kepware/external/alerts"
+    command-ack-topic: "kepware/external/command-acks"
+    command-subscribe-topic: "kepware/external/commands"
+    disk-spool-file: "${MQTT_EXTERNAL_OUTBOX_FILE:./dead-letter/external-mqtt-outbox.jsonl}"
+    reconnect-delay-ms: 5000
+    flush-interval-ms: 1000
+
+upstream-relay:
+  enabled: "${UPSTREAM_RELAY_ENABLED:false}"
+  base-url: "${UPSTREAM_RELAY_URL:http://127.0.0.1:8081}"
+  sync-onboarding: true
+  disable-iot-gateway-mqtt: true
+
+durability:
+  gap-check:
+    enabled: false
+    interval-ms: 60000
+    lookback-minutes: 15
+    max-allowed-gap-seconds: 3
+    auto-backfill: true
 
 influxdb:
   enabled: true

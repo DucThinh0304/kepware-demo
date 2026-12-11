@@ -1,0 +1,969 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kepware Durability Showcase — Copy-Paste to Figma</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, "Segoe UI", Arial, sans-serif;
+      background: #E2E8F0;
+      color: #0F172A;
+    }
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: #0F172A;
+      color: #F8FAFC;
+      padding: 14px 20px;
+      border-bottom: 1px solid #334155;
+      box-shadow: 0 4px 18px rgba(15, 23, 42, 0.25);
+    }
+    .toolbar-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: #FFFFFF;
+    }
+    .brand p {
+      margin: 3px 0 0;
+      font-size: 12px;
+      color: #94A3B8;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .frames-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #1E293B;
+    }
+    .frames-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #94A3B8;
+      margin-right: 4px;
+    }
+    button {
+      border: 1px solid #334155;
+      background: #1E293B;
+      color: #E2E8F0;
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.05s;
+    }
+    button:hover {
+      background: #334155;
+      border-color: #475569;
+    }
+    button:active {
+      transform: translateY(1px);
+    }
+    button.primary {
+      background: #2563EB;
+      border-color: #3B82F6;
+      color: #FFFFFF;
+    }
+    button.primary:hover {
+      background: #1D4ED8;
+    }
+    button.emerald {
+      background: #059669;
+      border-color: #10B981;
+      color: #FFFFFF;
+    }
+    button.emerald:hover {
+      background: #047857;
+    }
+    button.active-zoom {
+      background: #3B82F6;
+      border-color: #60A5FA;
+      color: #FFFFFF;
+    }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 200;
+      background: #059669;
+      color: #FFFFFF;
+      padding: 12px 18px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.25);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .canvas-wrap {
+      padding: 24px;
+      overflow: auto;
+      display: flex;
+      justify-content: center;
+    }
+    .board-holder {
+      transform-origin: top center;
+      box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18);
+      border-radius: 16px;
+      overflow: hidden;
+      background: #F1F5F9;
+    }
+    #showcase-svg {
+      display: block;
+      max-width: none;
+    }
+    .mermaid-drawer {
+      display: none;
+      background: #0F172A;
+      color: #E2E8F0;
+      border-bottom: 1px solid #334155;
+      padding: 16px 20px 20px;
+    }
+    .mermaid-drawer.open {
+      display: block;
+    }
+    .mermaid-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+    }
+    .mermaid-card {
+      background: #1E293B;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .mermaid-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .mermaid-card-head strong {
+      font-size: 12.5px;
+      color: #FFFFFF;
+    }
+    .mermaid-card pre {
+      margin: 0;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #CBD5E1;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow: auto;
+    }
+  </style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="toolbar-top">
+    <div class="brand">
+      <h1>Kepware Durability Showcase — Figma Copy-Paste Helper</h1>
+      <p>Click any Copy button below &rarr; switch to Figma Design &rarr; press <strong>Ctrl+V</strong> (or Cmd+V) to paste editable vector frames &amp; text layers.</p>
+    </div>
+    <div class="actions">
+      <button class="primary" onclick="copyFullBoard()">Copy Full Board for Figma (SVG)</button>
+      <button onclick="downloadSvg()">Download .svg</button>
+      <button onclick="toggleMermaid()">FigJam Mermaid</button>
+      <button id="zoom-fit" class="active-zoom" onclick="setZoom('fit')">Fit</button>
+      <button id="zoom-75" onclick="setZoom(0.75)">75%</button>
+      <button id="zoom-100" onclick="setZoom(1)">100%</button>
+      <button id="zoom-125" onclick="setZoom(1.25)">125%</button>
+    </div>
+  </div>
+  <div class="frames-bar">
+    <span class="frames-label">Copy Single Frame:</span>
+    <button onclick="copyFrame('Frame_1_End_To_End_Architecture', 2320, 520)">Copy Frame 1: Architecture</button>
+    <button onclick="copyFrame('Frame_2_Case1_Spring_Dies', 1140, 640)">Copy Frame 2: Spring Dies</button>
+    <button onclick="copyFrame('Frame_3_Case2_Mosquitto_Clean_Stop', 1140, 640)">Copy Frame 3: Mosquitto Clean</button>
+    <button onclick="copyFrame('Frame_4_Case3_Mosquitto_Hard_Kill', 1140, 640)">Copy Frame 4: Mosquitto Kill</button>
+    <button onclick="copyFrame('Frame_5_Case4_Downstream_Failures', 1140, 640)">Copy Frame 5: Downstream/Alerts</button>
+    <button onclick="copyFrame('Frame_6_Failure_Matrix_And_Checklist', 2320, 730)">Copy Frame 6: Matrix &amp; Config</button>
+  </div>
+</div>
+
+<div id="mermaid-drawer" class="mermaid-drawer">
+  <div style="display:flex;justify-content:space-between;align-items:center;">
+    <div>
+      <strong style="font-size:14px;color:#FFF;">FigJam Mermaid Snippets</strong>
+      <span style="font-size:12px;color:#94A3B8;margin-left:10px;">In FigJam: Insert &rarr; More &rarr; Mermaid, then paste any snippet below.</span>
+    </div>
+    <button onclick="toggleMermaid()">Close</button>
+  </div>
+  <div class="mermaid-grid">
+    <div class="mermaid-card">
+      <div class="mermaid-card-head">
+        <strong>1. End-to-End Durability Architecture</strong>
+        <button class="emerald" onclick="copyTextById('mmd-arch', 'FigJam Mermaid (Architecture)')">Copy Mermaid</button>
+      </div>
+      <pre id="mmd-arch">flowchart LR
+  KEP[&quot;Kepware (:57512 / :49320)&quot;] --&gt;|OPC-UA / AlwaysOn| RELAY[&quot;edge-relay (:8081) / ThingWorx&quot;]
+  RELAY &lt;--&gt;|&quot;7-30d History + lastPubTime&quot;| RDB[(&quot;Relay / TWX PostgreSQL&quot;)]
+  RELAY --&gt;|&quot;QoS 1 + 25s Overlap Replay&quot;| MOSQ[&quot;Local Mosquitto (:1883)&lt;br/&gt;SSD .db, 5s autosave, 400k queue&quot;]
+  MOSQ --&gt;|&quot;cleanSession=false, manualAcks&quot;| SPRING[&quot;Spring Boot (:8080)&lt;br/&gt;SnapshotCache + BatchWriter&quot;]
+  SPRING --&gt;|&quot;HTTP 204 -&gt; PUBACK&quot;| INFLUX[(&quot;InfluxDB 3 (:8181)&quot;)]
+  SPRING --&gt;|&quot;Disk spool -&gt; alert_outbox&quot;| PG[(&quot;PostgreSQL (:5432)&quot;)]
+  SPRING &lt;--&gt;|&quot;Separate outbox (WAN isolated)&quot;| EXT[&quot;External Mosquitto (:8883)&quot;]</pre>
+    </div>
+    <div class="mermaid-card">
+      <div class="mermaid-card-head">
+        <strong>2. Spring Crash Recovery (Case 1)</strong>
+        <button class="emerald" onclick="copyTextById('mmd-spring', 'FigJam Mermaid (Spring Dies)')">Copy Mermaid</button>
+      </div>
+      <pre id="mmd-spring">sequenceDiagram
+  participant M as Mosquitto (400k Queue)
+  participant S as Spring Boot (:8080)
+  participant I as InfluxDB 3
+  participant P as PostgreSQL
+  Note over S: taskkill /F (un-acked batches stay in Mosquitto)
+  M--&gt;&gt;M: Buffer QoS 1 messages for fixed client-id
+  Note over S: Spring restarts (ApplicationReadyEvent)
+  S-&gt;&gt;I: DeviceSnapshotHydrator (-24h latest row)
+  S-&gt;&gt;P: AlertEvaluationService (OPEN/ACK latches)
+  S-&gt;&gt;M: Reconnect cleanSession=false, manualAcks=true
+  M-&gt;&gt;S: Redeliver un-acked + queued messages
+  S-&gt;&gt;I: BatchWriter writePoints (idempotent overwrite)
+  I--&gt;&gt;S: HTTP 204 OK
+  S-&gt;&gt;M: PUBACK (messageArrivedComplete)</pre>
+    </div>
+    <div class="mermaid-card">
+      <div class="mermaid-card-head">
+        <strong>3. Mosquitto Kill + 25s Overlap Replay (Case 3)</strong>
+        <button class="emerald" onclick="copyTextById('mmd-mosq', 'FigJam Mermaid (Mosquitto Kill)')">Copy Mermaid</button>
+      </div>
+      <pre id="mmd-mosq">sequenceDiagram
+  participant R as edge-relay / ThingWorx DB
+  participant M as Mosquitto (:1883)
+  participant S as Spring Boot
+  participant I as InfluxDB 3
+  M--&gt;&gt;M: T=0.0s SSD .db autosave (5s)
+  R-&gt;&gt;M: T=0.1s..4.7s QoS 1 PUBLISH
+  M--&gt;&gt;R: PUBACK from RAM (before .db flush)
+  Note over M: T=4.8s taskkill /F (1-5s RAM wiped!)
+  Note over M: Auto-restart loads T=0.0s .db
+  R-&gt;&gt;M: Reconnect replay from (lastPubTime - 25s) by DB insert ID
+  M-&gt;&gt;S: Deliver overlap + missed rows
+  S-&gt;&gt;I: Newest-wins &quot;t&quot; + idempotent overwrite (0s loss)</pre>
+    </div>
+  </div>
+</div>
+
+<div class="canvas-wrap">
+  <div id="board-holder" class="board-holder">
+    <svg id="showcase-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 2840" width="2400" height="2840" fill="none">
+      <rect x="0" y="0" width="2400" height="2840" fill="#F1F5F9"/>
+
+      <!-- ==================== BOARD HEADER ==================== -->
+      <g id="Board_Header" transform="translate(40,32)">
+        <rect x="0" y="0" width="2320" height="88" rx="16" fill="#0F172A"/>
+        <text x="32" y="40" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="26" font-weight="700" fill="#FFFFFF">Kepware Telemetry Pipeline — Mosquitto &amp; Spring Failure Showcase</text>
+        <text x="32" y="66" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="400" fill="#94A3B8">No-Data-Loss Durability Architecture · Every hop retains data until the next hop confirms storage</text>
+
+        <rect x="1430" y="25" width="205" height="38" rx="19" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+        <text x="1532" y="49" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#E2E8F0" text-anchor="middle">Spring Boot 4.1.2 · Java 21</text>
+
+        <rect x="1651" y="25" width="195" height="38" rx="19" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+        <text x="1748" y="49" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#FDE68A" text-anchor="middle">Mosquitto QoS 1 · SSD .db</text>
+
+        <rect x="1862" y="25" width="205" height="38" rx="19" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+        <text x="1964" y="49" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#6EE7B7" text-anchor="middle">InfluxDB 3 + PostgreSQL</text>
+
+        <rect x="2083" y="25" width="205" height="38" rx="19" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+        <text x="2185" y="49" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#C4B5FD" text-anchor="middle">edge-relay (:8081) / ThingWorx</text>
+      </g>
+
+      <!-- ==================== FRAME 1: END-TO-END ARCHITECTURE ==================== -->
+      <g id="Frame_1_End_To_End_Architecture" transform="translate(40,148)">
+        <rect x="0" y="0" width="2320" height="520" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+        <rect x="0" y="0" width="2320" height="58" rx="16" fill="#F8FAFC"/>
+        <line x1="0" y1="58" x2="2320" y2="58" stroke="#E2E8F0" stroke-width="1.5"/>
+        <text x="32" y="36" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">1. END-TO-END NO-DATA-LOSS PIPELINE (HOP-BY-HOP ACK CHAIN)</text>
+        <rect x="2080" y="15" width="208" height="28" rx="14" fill="#D1FAE5" stroke="#059669" stroke-width="1"/>
+        <text x="2184" y="33" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46" text-anchor="middle">7 PROTECTED HOPS</text>
+
+        <!-- Node 1: Kepware Server -->
+        <rect x="40" y="96" width="320" height="190" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.8"/>
+        <rect x="40" y="96" width="320" height="36" rx="12" fill="#2563EB"/>
+        <rect x="40" y="116" width="320" height="16" fill="#2563EB"/>
+        <text x="200" y="119" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">HOP 1 · KEPWARE SERVER</text>
+        <text x="56" y="156" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">KEPServerEX (:57512 REST · :49320 OPC-UA)</text>
+        <text x="56" y="180" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• Polls PLCs (CYCLE 1s / ON_CHANGE)</text>
+        <text x="56" y="202" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• IoT Gateway: volatile RAM buffer only</text>
+        <text x="56" y="224" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#065F46">• ThingWorx Native: Disk S&amp;F (chronological)</text>
+        <rect x="56" y="244" width="288" height="28" rx="6" fill="#DBEAFE"/>
+        <text x="200" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E40AF" text-anchor="middle">Kepware host crash is physical SPOF boundary</text>
+
+        <!-- Arrow 1 -> 2 -->
+        <line x1="360" y1="191" x2="432" y2="191" stroke="#475569" stroke-width="2"/>
+        <polygon points="440,191 428,185 428,197" fill="#475569"/>
+        <text x="400" y="176" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#475569" text-anchor="middle">OPC-UA /</text>
+        <text x="400" y="212" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#5B21B6" text-anchor="middle">AlwaysOn</text>
+
+        <!-- Node 2: Upstream Durable Relay -->
+        <rect x="440" y="96" width="390" height="190" rx="12" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8"/>
+        <rect x="440" y="96" width="390" height="36" rx="12" fill="#7C3AED"/>
+        <rect x="440" y="116" width="390" height="16" fill="#7C3AED"/>
+        <text x="635" y="119" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">HOP 2 · UPSTREAM DURABLE RELAY</text>
+        <text x="456" y="156" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#5B21B6">edge-relay (:8081) or ThingWorx Server</text>
+        <text x="456" y="180" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• Persists to PostgreSQL (7d relay_db / 7-30d TWX)</text>
+        <text x="456" y="202" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• Cursor tracked by DB insert time / monotonic ID</text>
+        <text x="456" y="224" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#5B21B6">• On reconnect: 25s overlap replay (lastPubTime - 25s)</text>
+        <rect x="456" y="244" width="358" height="28" rx="6" fill="#EDE9FE"/>
+        <text x="635" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#5B21B6" text-anchor="middle">Cursor advances ONLY after Mosquitto PUBACK</text>
+
+        <!-- Arrow 2 -> 3 -->
+        <line x1="830" y1="191" x2="902" y2="191" stroke="#475569" stroke-width="2"/>
+        <polygon points="910,191 898,185 898,197" fill="#475569"/>
+        <text x="870" y="176" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#92400E" text-anchor="middle">QoS 1</text>
+        <text x="870" y="212" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#475569" text-anchor="middle">PUBACK</text>
+
+        <!-- Node 3: Local Mosquitto Broker -->
+        <rect x="910" y="96" width="370" height="190" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8"/>
+        <rect x="910" y="96" width="370" height="36" rx="12" fill="#D97706"/>
+        <rect x="910" y="116" width="370" height="16" fill="#D97706"/>
+        <text x="1095" y="119" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">HOP 3-4 · LOCAL MOSQUITTO (:1883)</text>
+        <text x="926" y="156" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E">Persistent Broker · Windows Auto-Restart</text>
+        <text x="926" y="180" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• persistence true · SSD .db · autosave_interval 5s</text>
+        <text x="926" y="202" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• max_queued_messages 400000 (held in RAM)</text>
+        <text x="926" y="224" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• max_inflight_messages 20 · session never expires</text>
+        <rect x="926" y="244" width="338" height="28" rx="6" fill="#FEF3C7"/>
+        <text x="1095" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#92400E" text-anchor="middle">Topics: kepware/cycle &amp; kepware/onchange (QoS 1)</text>
+
+        <!-- Arrow 3 -> 4 -->
+        <line x1="1280" y1="191" x2="1352" y2="191" stroke="#475569" stroke-width="2"/>
+        <polygon points="1360,191 1348,185 1348,197" fill="#475569"/>
+        <text x="1320" y="176" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#1E40AF" text-anchor="middle">Manual</text>
+        <text x="1320" y="212" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#065F46" text-anchor="middle">PUBACK</text>
+
+        <!-- Node 4: Spring Boot Pipeline -->
+        <rect x="1360" y="96" width="430" height="190" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.8"/>
+        <rect x="1360" y="96" width="430" height="36" rx="12" fill="#1D4ED8"/>
+        <rect x="1360" y="116" width="430" height="16" fill="#1D4ED8"/>
+        <text x="1575" y="119" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">HOP 4-5 · SPRING BOOT (:8080)</text>
+        <text x="1376" y="156" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">MqttSubscriberService + Telemetry + Alert Pipeline</text>
+        <text x="1376" y="180" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• cleanSession=false · fixed client-id · manualAcks=true</text>
+        <text x="1376" y="202" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• DeviceSnapshotCache: newest-wins &quot;t&quot; + startup hydrate</text>
+        <text x="1376" y="224" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• BatchWriter: queue 1000, max 20 msgs, backoff 0.5s→30s</text>
+        <rect x="1376" y="244" width="398" height="28" rx="6" fill="#DBEAFE"/>
+        <text x="1575" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E40AF" text-anchor="middle">GapDetectionBackfillService checks LAG(time) every 60s</text>
+
+        <!-- Arrow 4 -> 5 -->
+        <line x1="1790" y1="191" x2="1862" y2="191" stroke="#059669" stroke-width="2"/>
+        <polygon points="1870,191 1858,185 1858,197" fill="#059669"/>
+        <text x="1830" y="176" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#065F46" text-anchor="middle">HTTP 204</text>
+        <text x="1830" y="212" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#065F46" text-anchor="middle">SQL / TLS</text>
+
+        <!-- Node 5: Durable Sinks & Isolation -->
+        <rect x="1870" y="84" width="410" height="214" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.8"/>
+        <rect x="1870" y="84" width="410" height="36" rx="12" fill="#059669"/>
+        <rect x="1870" y="104" width="410" height="16" fill="#059669"/>
+        <text x="2075" y="107" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">HOP 5-7 · DURABLE SINKS &amp; ISOLATION</text>
+
+        <rect x="1886" y="132" width="378" height="46" rx="8" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2"/>
+        <text x="1898" y="151" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46">InfluxDB 3 (:8181) — device_telemetry &amp; asset_alerts</text>
+        <text x="1898" y="168" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155">Idempotent key: table + tags + timestamp (replays overwrite)</text>
+
+        <rect x="1886" y="186" width="378" height="46" rx="8" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2"/>
+        <text x="1898" y="205" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46">PostgreSQL (:5432) — alert_events &amp; alert_outbox</text>
+        <text x="1898" y="222" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155">Idempotent uq_alert_events_rule_asset_time + 5s drain</text>
+
+        <rect x="1886" y="240" width="378" height="46" rx="8" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2"/>
+        <text x="1898" y="259" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46">External Mosquitto (:1884 / TLS :8883)</text>
+        <text x="1898" y="276" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155">Separate Paho client + external_mqtt_outbox (WAN isolated)</text>
+
+        <!-- Bottom Row: 4 Safety Net Boxes -->
+        <rect x="40" y="330" width="520" height="106" rx="10" fill="#F8FAFC" stroke="#7C3AED" stroke-width="1.5"/>
+        <text x="58" y="355" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#5B21B6">A. Scheduled Gap Detection &amp; Backfill</text>
+        <text x="58" y="378" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• GapDetectionBackfillService scans InfluxDB CYCLE rows via LAG(time)</text>
+        <text x="58" y="398" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• Automatically queries missing windows from edge-relay / ThingWorx DB</text>
+        <text x="58" y="418" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• Re-ingests idempotently without corrupting live DeviceSnapshotCache</text>
+
+        <rect x="590" y="330" width="560" height="106" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+        <text x="608" y="355" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#92400E">B. Local Disk Dead-Letter &amp; Outbox Spools (./dead-letter/)</text>
+        <text x="608" y="378" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• raw-mqtt.log: unparseable / empty payloads (never acked if write fails)</text>
+        <text x="608" y="398" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• telemetry.lp &amp; alerts.lp: non-retryable 4xx InfluxDB schema conflicts</text>
+        <text x="608" y="418" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• alerts-outbox.jsonl &amp; external-mqtt-outbox.jsonl: PG / WAN outage spools</text>
+
+        <rect x="1180" y="330" width="540" height="106" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+        <text x="1198" y="355" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#065F46">C. Manual Ack &amp; Back-Pressure Invariant</text>
+        <text x="1198" y="378" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• PUBACK runs ONLY after BatchWriter confirms InfluxDB HTTP 204</text>
+        <text x="1198" y="398" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• Even 0-row messages pass through BatchWriter to keep acks in order</text>
+        <text x="1198" y="418" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• Full queue blocks MQTT thread → Mosquitto throttles via inflight limit</text>
+
+        <rect x="1750" y="330" width="530" height="106" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+        <text x="1768" y="355" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#1E40AF">D. Durability Health &amp; Replay APIs</text>
+        <text x="1768" y="378" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• GET /api/durability/health (MQTT, lag, gaps, alert failures, outbox)</text>
+        <text x="1768" y="398" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• GET /api/telemetry/status (queuedMessages, failedWrites, DLQ)</text>
+        <text x="1768" y="418" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">• GET /api/dlq/status · POST /api/dlq/replay/{telemetry|alerts}</text>
+
+        <!-- Legend Strip -->
+        <rect x="40" y="458" width="2240" height="42" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+        <circle cx="72" cy="479" r="7" fill="#2563EB"/>
+        <text x="88" y="483" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Blue: Spring / Kepware Processing Hop</text>
+        <circle cx="382" cy="479" r="7" fill="#7C3AED"/>
+        <text x="398" y="483" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Violet: Upstream Relay &amp; History DB</text>
+        <circle cx="692" cy="479" r="7" fill="#D97706"/>
+        <text x="708" y="483" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Amber: Bounded RAM Buffer / Blind Spot</text>
+        <circle cx="1028" cy="479" r="7" fill="#059669"/>
+        <text x="1044" y="483" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Emerald: 0 Data Loss / Idempotent Sink</text>
+        <circle cx="1352" cy="479" r="7" fill="#DC2626"/>
+        <text x="1368" y="483" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Red: Process Kill / Crash / Data-Loss Risk</text>
+        <text x="2258" y="483" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#64748B" text-anchor="end">Deployment: Single Windows Server host</text>
+      </g>
+
+      <!-- ==================== FRAME 2: CASE 1 - SPRING BOOT DIES ==================== -->
+      <g id="Frame_2_Case1_Spring_Dies" transform="translate(40,708)">
+        <rect x="0" y="0" width="1140" height="640" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+        <rect x="0" y="0" width="1140" height="58" rx="16" fill="#F8FAFC"/>
+        <line x1="0" y1="58" x2="1140" y2="58" stroke="#E2E8F0" stroke-width="1.5"/>
+        <text x="28" y="36" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">CASE 1 · SPRING BOOT DIES (CRASH / TASKKILL /F / RESTART)</text>
+        <rect x="896" y="15" width="216" height="28" rx="14" fill="#D1FAE5" stroke="#059669" stroke-width="1"/>
+        <text x="1004" y="33" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46" text-anchor="middle">0 DATA LOSS (PROTECTED)</text>
+
+        <!-- Step 1 -->
+        <rect x="32" y="84" width="1076" height="92" rx="12" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+        <circle cx="64" cy="130" r="16" fill="#DC2626"/>
+        <text x="64" y="135" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
+        <text x="96" y="112" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#991B1B">Spring Process Dies Mid-Flight (Hard Kill or Graceful Shutdown)</text>
+        <text x="96" y="135" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Hard kill (taskkill /F): in-memory BatchWriter queue stops immediately; PUBACK was NEVER sent for unstored batches.</text>
+        <text x="96" y="156" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Clean shutdown (BatchWriter.close()): drains queued items with 1 final InfluxDB attempt; failed items stay un-acked.</text>
+
+        <!-- Arrow 1->2 -->
+        <line x1="570" y1="176" x2="570" y2="196" stroke="#475569" stroke-width="2"/>
+        <polygon points="570,204 564,193 576,193" fill="#475569"/>
+
+        <!-- Step 2 -->
+        <rect x="32" y="204" width="1076" height="92" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+        <circle cx="64" cy="250" r="16" fill="#D97706"/>
+        <text x="64" y="255" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+        <text x="96" y="232" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#92400E">Mosquitto Holds Session &amp; Queues QoS 1 Messages While Spring Is Down</text>
+        <text x="96" y="255" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Persistent session active: cleanSession=false + fixed client-id (&quot;kepware-spring-subscriber&quot;) + expiration UNSET.</text>
+        <text x="96" y="276" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Un-acked in-flight messages + new QoS 1 messages accumulate safely up to max_queued_messages = 400,000 (~1h @ 100 msg/s).</text>
+
+        <!-- Arrow 2->3 -->
+        <line x1="570" y1="296" x2="570" y2="316" stroke="#475569" stroke-width="2"/>
+        <polygon points="570,324 564,313 576,313" fill="#475569"/>
+
+        <!-- Step 3 -->
+        <rect x="32" y="324" width="1076" height="102" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+        <circle cx="64" cy="375" r="16" fill="#2563EB"/>
+        <text x="64" y="380" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
+        <text x="96" y="350" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#1E40AF">Spring Restarts &amp; Hydrates In-Memory State Before Draining Backlog</text>
+        <text x="96" y="373" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• DeviceSnapshotHydrator: queries InfluxDB (-24h, limit 1) per device → stops ON_CHANGE skippedIncomplete drops (Test C7).</text>
+        <text x="96" y="394" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• AlertEvaluationService: hydrates OPEN / ACKNOWLEDGED latches from PostgreSQL → stops duplicate re-firing.</text>
+        <text x="96" y="414" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• MqttSubscriberService reconnects with cleanSession=false &amp; manualAcks=true, offloading subscribe() to avoid Paho deadlock.</text>
+
+        <!-- Arrow 3->4 -->
+        <line x1="570" y1="426" x2="570" y2="446" stroke="#059669" stroke-width="2"/>
+        <polygon points="570,454 564,443 576,443" fill="#059669"/>
+
+        <!-- Step 4 -->
+        <rect x="32" y="454" width="1076" height="82" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+        <circle cx="64" cy="495" r="16" fill="#059669"/>
+        <text x="64" y="500" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
+        <text x="96" y="480" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#065F46">Idempotent Redelivery, Event-Time Ordering &amp; Final PUBACK</text>
+        <text x="96" y="502" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Mosquitto redelivers queued msgs → DeviceSnapshotCache merges newest-wins by tag &quot;t&quot; → BatchWriter writes InfluxDB → PUBACK.</text>
+        <text x="96" y="522" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#065F46">• Redelivered duplicates overwrite cleanly (table + tags + time; Postgres uq_alert_events_rule_asset_time).</text>
+
+        <!-- Bottom Proof & Limit Strip -->
+        <rect x="32" y="554" width="526" height="64" rx="10" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2"/>
+        <text x="48" y="578" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46">QA Acceptance Proof (Tests P3a &amp; C7)</text>
+        <text x="48" y="600" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Kill Spring 2 min → restart: 0 missing RAMP ticks, 0 ON_CHANGE skips.</text>
+
+        <rect x="582" y="554" width="526" height="64" rx="10" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.2"/>
+        <text x="598" y="578" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E">Known Limit (Test C2 · Queue Overflow Cliff)</text>
+        <text x="598" y="600" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">If outage &gt; 400k msgs, Mosquitto drops RAM queue → relay DB backfills gaps.</text>
+      </g>
+
+      <!-- ==================== FRAME 3: CASE 2 - MOSQUITTO CLEAN STOP ==================== -->
+      <g id="Frame_3_Case2_Mosquitto_Clean_Stop" transform="translate(1220,708)">
+        <rect x="0" y="0" width="1140" height="640" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+        <rect x="0" y="0" width="1140" height="58" rx="16" fill="#F8FAFC"/>
+        <line x1="0" y1="58" x2="1140" y2="58" stroke="#E2E8F0" stroke-width="1.5"/>
+        <text x="28" y="36" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">CASE 2 · MOSQUITTO CLEAN STOP / SERVICE RESTART</text>
+        <rect x="852" y="15" width="260" height="28" rx="14" fill="#FEF3C7" stroke="#D97706" stroke-width="1"/>
+        <text x="982" y="33" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E" text-anchor="middle">DIRECT: LOSS · WITH RELAY: 0 LOSS</text>
+
+        <!-- Left Column: Direct Kepware -> Mosquitto -->
+        <rect x="32" y="84" width="520" height="452" rx="12" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6"/>
+        <rect x="48" y="102" width="488" height="30" rx="8" fill="#FEE2E2"/>
+        <text x="292" y="121" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#991B1B" text-anchor="middle">WITHOUT UPSTREAM RELAY (WEAKEST LINK)</text>
+
+        <rect x="52" y="152" width="210" height="76" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.4"/>
+        <text x="157" y="178" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="middle">Kepware IoT Gateway</text>
+        <text x="157" y="198" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#475569" text-anchor="middle">Small volatile RAM buffer</text>
+        <text x="157" y="215" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#DC2626" text-anchor="middle">Reads live value only</text>
+
+        <line x1="262" y1="190" x2="314" y2="190" stroke="#DC2626" stroke-width="2" stroke-dasharray="5,4"/>
+        <text x="292" y="182" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#DC2626" text-anchor="middle">✗</text>
+
+        <rect x="322" y="152" width="210" height="76" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.8"/>
+        <text x="427" y="178" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#991B1B" text-anchor="middle">Mosquitto STOPPED</text>
+        <text x="427" y="198" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#475569" text-anchor="middle">net stop / systemctl stop</text>
+        <text x="427" y="215" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#059669" text-anchor="middle">Old session saved to .db</text>
+
+        <rect x="52" y="250" width="480" height="170" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.2"/>
+        <text x="68" y="276" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#991B1B">What Breaks During Downtime</text>
+        <text x="68" y="302" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">1. Mosquitto flushes existing Spring queue cleanly to .db.</text>
+        <text x="68" y="324" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">2. NEW readings cannot be delivered while port 1883 is closed.</text>
+        <text x="68" y="346" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">3. Kepware&apos;s tiny in-memory buffer overflows and logs:</text>
+        <text x="68" y="368" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#DC2626">&quot;published events buffer is full. Dropping new data change events&quot;</text>
+        <text x="68" y="394" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">4. Nothing upstream persists or retries the missed outage window.</text>
+
+        <rect x="52" y="440" width="480" height="76" rx="10" fill="#DC2626"/>
+        <text x="292" y="470" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF" text-anchor="middle">RESULT: DATA LOST FOR OUTAGE WINDOW</text>
+        <text x="292" y="494" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#FEE2E2" text-anchor="middle">Existing queued msgs survive, but new ticks are dropped</text>
+
+        <!-- Right Column: With Upstream Durable Relay -->
+        <rect x="588" y="84" width="520" height="452" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.6"/>
+        <rect x="604" y="102" width="488" height="30" rx="8" fill="#D1FAE5"/>
+        <text x="848" y="121" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46" text-anchor="middle">WITH DURABLE UPSTREAM RELAY (PROTECTED)</text>
+
+        <rect x="608" y="152" width="144" height="76" rx="10" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.4"/>
+        <text x="680" y="178" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A" text-anchor="middle">Kepware</text>
+        <text x="680" y="198" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#475569" text-anchor="middle">OPC-UA / TWX S&amp;F</text>
+        <text x="680" y="215" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#059669" text-anchor="middle">Polls continuously</text>
+
+        <line x1="752" y1="190" x2="770" y2="190" stroke="#059669" stroke-width="2"/>
+        <polygon points="776,190 767,185 767,195" fill="#059669"/>
+
+        <rect x="776" y="152" width="164" height="76" rx="10" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.6"/>
+        <text x="858" y="175" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#5B21B6" text-anchor="middle">Relay + Postgres</text>
+        <text x="858" y="195" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#475569" text-anchor="middle">edge-relay / TWX DB</text>
+        <text x="858" y="213" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#5B21B6" text-anchor="middle">Retains 7-30 days</text>
+
+        <line x1="940" y1="190" x2="966" y2="190" stroke="#D97706" stroke-width="2" stroke-dasharray="4,3"/>
+        <text x="955" y="180" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#D97706" text-anchor="middle">⏸</text>
+
+        <rect x="970" y="152" width="118" height="76" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6"/>
+        <text x="1029" y="178" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#92400E" text-anchor="middle">Mosquitto</text>
+        <text x="1029" y="198" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#475569" text-anchor="middle">STOPPED</text>
+        <text x="1029" y="215" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#059669" text-anchor="middle">.db saved</text>
+
+        <rect x="608" y="250" width="480" height="170" rx="10" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2"/>
+        <text x="624" y="276" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#065F46">How Recovery Works Automatically</text>
+        <text x="624" y="302" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">1. Relay keeps committing every Kepware tick into PostgreSQL.</text>
+        <text x="624" y="324" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">2. lastPubTime cursor pauses because Mosquitto PUBACK stops.</text>
+        <text x="624" y="346" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">3. On restart (Win Auto-Restart), Mosquitto restores .db session.</text>
+        <text x="624" y="368" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">4. Relay replays missed rows chronologically (lastPubTime - 25s)</text>
+        <text x="624" y="390" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#065F46">   before resuming live stream; Spring absorbs duplicates.</text>
+
+        <rect x="608" y="440" width="480" height="76" rx="10" fill="#059669"/>
+        <text x="848" y="470" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF" text-anchor="middle">RESULT: 0 DATA LOSS (UP TO 7-30 DAYS)</text>
+        <text x="848" y="494" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#D1FAE5" text-anchor="middle">Bounded by PostgreSQL retention &amp; SSD disk, not broker RAM</text>
+
+        <!-- Bottom Proof Bar -->
+        <rect x="32" y="554" width="1076" height="64" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+        <text x="48" y="578" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">QA Acceptance Proof (Test P1 · 5-Minute Clean Broker Outage)</text>
+        <text x="48" y="600" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">net stop mosquitto (5 min) → net start mosquitto: relay drains backlog from PostgreSQL at QoS 1 → 0 missing RAMP ticks, gaps == 0.</text>
+      </g>
+
+      <!-- ==================== FRAME 4: CASE 3 - MOSQUITTO HARD KILL ==================== -->
+      <g id="Frame_4_Case3_Mosquitto_Hard_Kill" transform="translate(40,1388)">
+        <rect x="0" y="0" width="1140" height="640" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+        <rect x="0" y="0" width="1140" height="58" rx="16" fill="#F8FAFC"/>
+        <line x1="0" y1="58" x2="1140" y2="58" stroke="#E2E8F0" stroke-width="1.5"/>
+        <text x="28" y="36" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">CASE 3 · MOSQUITTO HARD KILL (TASKKILL /F) — 5s BLIND SPOT</text>
+        <rect x="858" y="15" width="254" height="28" rx="14" fill="#D1FAE5" stroke="#059669" stroke-width="1"/>
+        <text x="985" y="33" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46" text-anchor="middle">CLOSED BY 25s OVERLAP REPLAY</text>
+
+        <!-- Timeline Race Condition Diagram -->
+        <rect x="32" y="82" width="1076" height="214" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+        <text x="52" y="108" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#0F172A">WHY A HARD KILL LOSES DATA WITHOUT OVERLAP REPLAY (THE RAM PUBACK RACE)</text>
+
+        <!-- Danger Zone Shading -->
+        <rect x="140" y="132" width="760" height="84" rx="8" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.2" stroke-dasharray="5,4"/>
+        <text x="520" y="154" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E" text-anchor="middle">1-5s BLIND SPOT WINDOW (PUBACK sent from RAM before next SSD .db flush!)</text>
+        <text x="520" y="176" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#78350F" text-anchor="middle">Relay receives QoS 1 PUBACK &amp; marks rows published — while messages sit ONLY in Mosquitto RAM</text>
+
+        <!-- Main Timeline Axis -->
+        <line x1="80" y1="216" x2="1050" y2="216" stroke="#334155" stroke-width="3"/>
+        <polygon points="1062,216 1048,210 1048,222" fill="#334155"/>
+
+        <!-- T=0.0s marker -->
+        <circle cx="140" cy="216" r="9" fill="#059669" stroke="#FFFFFF" stroke-width="2"/>
+        <text x="140" y="244" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46" text-anchor="middle">T = 0.0s</text>
+        <text x="140" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="middle">SSD .db autosave</text>
+        <text x="140" y="278" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="middle">(interval = 5s)</text>
+
+        <!-- T=0.1..4.7s marker -->
+        <circle cx="520" cy="216" r="9" fill="#D97706" stroke="#FFFFFF" stroke-width="2"/>
+        <text x="520" y="244" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E" text-anchor="middle">T = 0.1s .. 4.7s</text>
+        <text x="520" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="middle">Relay sends QoS 1 → Mosquitto</text>
+        <text x="520" y="278" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="middle">PUBACKs immediately in RAM</text>
+
+        <!-- T=4.8s KILL marker -->
+        <circle cx="900" cy="216" r="11" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.5"/>
+        <rect x="815" y="182" width="170" height="24" rx="12" fill="#DC2626"/>
+        <text x="900" y="198" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">taskkill /F mosquitto.exe</text>
+        <text x="900" y="244" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#991B1B" text-anchor="middle">T = 4.8s (CRASH)</text>
+        <text x="900" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#DC2626" text-anchor="middle">RAM queue wiped instantly!</text>
+        <text x="900" y="278" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="middle">.db still frozen at T=0.0s</text>
+
+        <!-- Outcome Left: Without Overlap Replay -->
+        <rect x="32" y="314" width="520" height="222" rx="12" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6"/>
+        <rect x="48" y="330" width="488" height="28" rx="8" fill="#FEE2E2"/>
+        <text x="292" y="348" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#991B1B" text-anchor="middle">WITHOUT OVERLAP REPLAY (TEST C1a)</text>
+        <text x="52" y="382" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Upstream cursor already moved to T=4.7s after RAM PUBACK.</text>
+        <text x="52" y="406" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Mosquitto restarts from T=0.0s .db snapshot.</text>
+        <text x="52" y="430" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Messages from T=0.1s..4.7s never reach Spring or InfluxDB.</text>
+        <rect x="52" y="458" width="480" height="60" rx="10" fill="#DC2626"/>
+        <text x="292" y="484" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">EXPOSED: 1-5 SECONDS OF SILENT LOSS</text>
+        <text x="292" y="505" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#FEE2E2" text-anchor="middle">Default autosave_interval (1800s) would lose up to 30 min!</text>
+
+        <!-- Outcome Right: With 25s Overlap Replay + Backfill -->
+        <rect x="588" y="314" width="520" height="222" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.6"/>
+        <rect x="604" y="330" width="488" height="28" rx="8" fill="#D1FAE5"/>
+        <text x="848" y="348" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#065F46" text-anchor="middle">WITH 25s OVERLAP REPLAY + BACKFILL (TEST C1b)</text>
+        <text x="608" y="382" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Relay rewinds cursor to lastPubTime - 25s (5× autosave_interval)</text>
+        <text x="608" y="404" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">  using DB insert time / ID (never sensor event_time → S&amp;F safe).</text>
+        <text x="608" y="426" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Spring newest-wins &quot;t&quot; + idempotent Influx/PG absorb duplicates.</text>
+        <text x="608" y="446" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Backup net: GapDetectionBackfillService repairs any CYCLE gap.</text>
+        <rect x="608" y="458" width="480" height="60" rx="10" fill="#059669"/>
+        <text x="848" y="484" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">RESULT: 0 SECONDS LOST ON HARD KILL</text>
+        <text x="848" y="505" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#D1FAE5" text-anchor="middle">COUNT(*) = COUNT(DISTINCT time) · 0 alert flapping (Test P6/C3)</text>
+
+        <!-- Bottom SPOF Strip -->
+        <rect x="32" y="554" width="1076" height="64" rx="10" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.2"/>
+        <text x="48" y="578" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E">Physical SPOF Boundary (Test C9 · Single Windows Server)</text>
+        <text x="48" y="600" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">All components share one OS &amp; SSD. An OS crash / forced reboot affects Kepware + Relay + Mosquitto + Spring simultaneously.</text>
+      </g>
+
+      <!-- ==================== FRAME 5: CASE 4 - DOWNSTREAM & ALERT FAILURES ==================== -->
+      <g id="Frame_5_Case4_Downstream_Failures" transform="translate(1220,1388)">
+        <rect x="0" y="0" width="1140" height="640" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+        <rect x="0" y="0" width="1140" height="58" rx="16" fill="#F8FAFC"/>
+        <line x1="0" y1="58" x2="1140" y2="58" stroke="#E2E8F0" stroke-width="1.5"/>
+        <text x="28" y="36" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">CASE 4 · INFLUXDB, POSTGRES, POISON-PILL &amp; WAN OUTAGES</text>
+        <rect x="850" y="15" width="262" height="28" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1"/>
+        <text x="981" y="33" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF" text-anchor="middle">FAULT-ISOLATED · 0 SILENT DROPS</text>
+
+        <!-- Card 4A: InfluxDB Down -->
+        <rect x="32" y="84" width="1076" height="122" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+        <rect x="48" y="98" width="100" height="24" rx="12" fill="#2563EB"/>
+        <text x="98" y="114" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">4A · TEST P3b</text>
+        <text x="164" y="115" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#1E40AF">InfluxDB 3 (:8181) Down While Spring Is Running</text>
+        <text x="48" y="142" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• BatchWriter retries same batch in-order forever on network/5xx/401/403/404/408/429 (backoff 0.5s → 30s).</text>
+        <text x="48" y="164" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• When queue-capacity (1000) fills, BatchWriter.add() blocks MQTT callback thread (back-pressure, NEVER drops).</text>
+        <text x="48" y="186" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#065F46">• Mosquitto hits max_inflight_messages (20) &amp; holds up to 400,000 msgs; PUBACK runs only after InfluxDB HTTP 204.</text>
+
+        <!-- Card 4B: Postgres Down -->
+        <rect x="32" y="220" width="1076" height="122" rx="12" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+        <rect x="48" y="234" width="100" height="24" rx="12" fill="#7C3AED"/>
+        <text x="98" y="250" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">4B · TEST C6</text>
+        <text x="164" y="251" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#5B21B6">PostgreSQL (:5432) Down When Alert Rules Trigger or Resolve</text>
+        <text x="48" y="278" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• AlertStorageDispatcher catches PG failure &amp; appends TRIGGER/RESOLVE to local disk spool ./dead-letter/alerts-outbox.jsonl.</text>
+        <text x="48" y="300" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Scheduled job (@Scheduled 5s) drains disk spool → alert_events / alert_outbox (exponential backoff 5s→60s, idempotent key).</text>
+        <text x="48" y="322" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#065F46">• InfluxDbAlertStorageService (asset_alerts) uses its own BatchWriter + ./dead-letter/alerts.lp, isolated from PG outage.</text>
+
+        <!-- Card 4C: Poison Pill -->
+        <rect x="32" y="356" width="1076" height="122" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+        <rect x="48" y="370" width="100" height="24" rx="12" fill="#D97706"/>
+        <text x="98" y="386" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">4C · TEST P5</text>
+        <text x="164" y="387" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#92400E">Poison-Pill Isolation: Malformed MQTT JSON &amp; InfluxDB 4xx Conflicts</text>
+        <text x="48" y="414" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Invalid JSON or empty tags → written to ./dead-letter/raw-mqtt.log BEFORE PUBACK (never acked if disk write fails).</text>
+        <text x="48" y="436" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Non-retryable InfluxDB 4xx (e.g. type conflict) → saved to ./dead-letter/telemetry.lp before ack so batch never wedges.</text>
+        <text x="48" y="458" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#92400E">• Operator tooling: GET /api/dlq/status · POST /api/dlq/replay/telemetry · POST /api/dlq/replay/alerts.</text>
+
+        <!-- Card 4D: External Mosquitto WAN Cut -->
+        <rect x="32" y="492" width="1076" height="122" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+        <rect x="48" y="506" width="100" height="24" rx="12" fill="#059669"/>
+        <text x="98" y="522" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">4D · TEST P3c</text>
+        <text x="164" y="523" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#065F46">External Mosquitto WAN / Firewall Cut (TLS :8883 / :1884)</text>
+        <text x="48" y="550" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• ExternalMqttBridgeService runs a completely separate Paho client, cursor, and outbox queue from local telemetry.</text>
+        <text x="48" y="572" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Outbound alerts/acks persist to external_mqtt_outbox + ./dead-letter/external-mqtt-outbox.jsonl until deliveryComplete PUBACK.</text>
+        <text x="48" y="594" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#065F46">• Inbound OPC-UA commands use manualAcks=true + commandId deduplication; WAN cuts never block local InfluxDB writes.</text>
+      </g>
+
+      <!-- ==================== FRAME 6: FAILURE MATRIX & CONFIG CHECKLIST ==================== -->
+      <g id="Frame_6_Failure_Matrix_And_Checklist" transform="translate(40,2068)">
+        <rect x="0" y="0" width="2320" height="730" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+        <rect x="0" y="0" width="2320" height="58" rx="16" fill="#F8FAFC"/>
+        <line x1="0" y1="58" x2="2320" y2="58" stroke="#E2E8F0" stroke-width="1.5"/>
+        <text x="32" y="36" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">5. COMPLETE FAILURE MATRIX, TUNING LIMITS &amp; QA PROOF CHECKLIST</text>
+        <rect x="2008" y="15" width="280" height="28" rx="14" fill="#E2E8F0" stroke="#64748B" stroke-width="1"/>
+        <text x="2148" y="33" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E293B" text-anchor="middle">PRO (P1-P6) &amp; CON (C1-C9) COVERAGE</text>
+
+        <!-- Left Panel: Failure Matrix Table -->
+        <rect x="32" y="84" width="1420" height="614" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+        <rect x="32" y="84" width="1420" height="44" rx="12" fill="#0F172A"/>
+        <rect x="32" y="112" width="1420" height="16" fill="#0F172A"/>
+        <text x="52" y="111" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">FAILURE SCENARIO</text>
+        <text x="372" y="111" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">WHAT HAPPENS IN PIPELINE</text>
+        <text x="1110" y="111" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">DATA LOSS?</text>
+        <text x="1312" y="111" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">TEST ID</text>
+
+        <!-- Row 1 -->
+        <rect x="33" y="128" width="1418" height="62" fill="#FFFFFF"/>
+        <text x="52" y="154" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">1. Spring stops / taskkill /F</text>
+        <text x="52" y="174" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">App crash or restart</text>
+        <text x="372" y="154" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Mosquitto keeps persistent session; un-acked QoS 1 redelivered;</text>
+        <text x="372" y="174" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">DeviceSnapshotHydrator + AlertEvaluation hydrate on startup</text>
+        <rect x="1104" y="144" width="174" height="28" rx="14" fill="#D1FAE5"/>
+        <text x="1191" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">0 loss (≤ 400k msgs)</text>
+        <text x="1312" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">P3a, C7</text>
+
+        <!-- Row 2 -->
+        <rect x="33" y="190" width="1418" height="62" fill="#F8FAFC"/>
+        <text x="52" y="216" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">2. InfluxDB 3 down (Spring up)</text>
+        <text x="52" y="236" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">DB unreachable / 5xx</text>
+        <text x="372" y="216" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">BatchWriter retries in-order (0.5s→30s); queue (1000) blocks MQTT;</text>
+        <text x="372" y="236" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Mosquitto pauses at inflight=20 and buffers remainder</text>
+        <rect x="1104" y="206" width="174" height="28" rx="14" fill="#D1FAE5"/>
+        <text x="1191" y="224" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">0 loss (≤ 400k msgs)</text>
+        <text x="1312" y="224" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">P3b</text>
+
+        <!-- Row 3 -->
+        <rect x="33" y="252" width="1418" height="62" fill="#FFFFFF"/>
+        <text x="52" y="278" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#991B1B">3. Mosquitto stop (Direct Kepware)</text>
+        <text x="52" y="298" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">Without upstream relay</text>
+        <text x="372" y="278" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Existing session flushed to .db, but Kepware IoT Gateway RAM</text>
+        <text x="372" y="298" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">buffer overflows and drops new data-change events while stopped</text>
+        <rect x="1104" y="268" width="174" height="28" rx="14" fill="#FEE2E2"/>
+        <text x="1191" y="286" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#991B1B" text-anchor="middle">YES (outage window)</text>
+        <text x="1312" y="286" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#991B1B">Accept #3</text>
+
+        <!-- Row 4 -->
+        <rect x="33" y="314" width="1418" height="62" fill="#F8FAFC"/>
+        <text x="52" y="340" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">4. Mosquitto stop (With Relay)</text>
+        <text x="52" y="360" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">edge-relay / ThingWorx DB</text>
+        <text x="372" y="340" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Relay commits ticks to PostgreSQL (7-30d); pauses lastPubTime;</text>
+        <text x="372" y="360" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">replays chronologically from DB insert-time cursor on reconnect</text>
+        <rect x="1104" y="330" width="174" height="28" rx="14" fill="#D1FAE5"/>
+        <text x="1191" y="348" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">0 loss</text>
+        <text x="1312" y="348" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">P1</text>
+
+        <!-- Row 5 -->
+        <rect x="33" y="376" width="1418" height="62" fill="#FFFFFF"/>
+        <text x="52" y="402" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">5. Mosquitto hard kill (taskkill /F)</text>
+        <text x="52" y="422" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">RAM PUBACK vs 5s .db</text>
+        <text x="372" y="402" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Up to 5s lost from RAM without overlap; 25s overlap replay +</text>
+        <text x="372" y="422" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">GapDetectionBackfillService restores missed ticks idempotently</text>
+        <rect x="1104" y="392" width="174" height="28" rx="14" fill="#D1FAE5"/>
+        <text x="1191" y="410" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">0s w/ 25s overlap</text>
+        <text x="1312" y="410" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">C1</text>
+
+        <!-- Row 6 -->
+        <rect x="33" y="438" width="1418" height="62" fill="#F8FAFC"/>
+        <text x="52" y="464" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E">6. Broker queue &gt; 400,000 msgs</text>
+        <text x="52" y="484" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">Outage exceeds RAM cap</text>
+        <text x="372" y="464" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Mosquitto silently drops overflow from RAM while still sending PUBACK;</text>
+        <text x="372" y="484" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">monitor $SYS/queuedMessages; GapDetectionBackfillService repairs CYCLE</text>
+        <rect x="1104" y="454" width="174" height="28" rx="14" fill="#FEF3C7"/>
+        <text x="1191" y="472" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#92400E" text-anchor="middle">Silent drop (backfill)</text>
+        <text x="1312" y="472" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E">C2</text>
+
+        <!-- Row 7 -->
+        <rect x="33" y="500" width="1418" height="62" fill="#FFFFFF"/>
+        <text x="52" y="526" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">7. Out-of-order / duplicate replay</text>
+        <text x="52" y="546" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">Overlap + live traffic</text>
+        <text x="372" y="526" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Newest-wins per-tag &quot;t&quot; in DeviceSnapshotCache; AlertEvaluationService</text>
+        <text x="372" y="546" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">skips stale replay; InfluxDB &amp; Postgres overwrite/ignore duplicates</text>
+        <rect x="1104" y="516" width="174" height="28" rx="14" fill="#D1FAE5"/>
+        <text x="1191" y="534" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">0 corruption / flap</text>
+        <text x="1312" y="534" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">P6, C3</text>
+
+        <!-- Row 8 -->
+        <rect x="33" y="562" width="1418" height="62" fill="#F8FAFC"/>
+        <text x="52" y="588" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">8. Postgres down when alert fires</text>
+        <text x="52" y="608" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">Alert persistence outage</text>
+        <text x="372" y="588" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Spools to ./dead-letter/alerts-outbox.jsonl; drains every 5s into</text>
+        <text x="372" y="608" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">alert_outbox/alert_events; InfluxDB asset_alerts uses BatchWriter</text>
+        <rect x="1104" y="578" width="174" height="28" rx="14" fill="#D1FAE5"/>
+        <text x="1191" y="596" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">0 loss (disk spool)</text>
+        <text x="1312" y="596" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">C6</text>
+
+        <!-- Row 9 -->
+        <rect x="33" y="624" width="1418" height="72" rx="8" fill="#FFFFFF"/>
+        <text x="52" y="652" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A">9. Bad JSON / 4xx / WAN cut</text>
+        <text x="52" y="672" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="400" fill="#64748B">Poison pills &amp; firewall</text>
+        <text x="372" y="652" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Routes to raw-mqtt.log / telemetry.lp (inspect &amp; replay via /api/dlq);</text>
+        <text x="372" y="672" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#334155">WAN cuts isolate in external-mqtt-outbox.jsonl with zero local impact</text>
+        <rect x="1104" y="644" width="174" height="28" rx="14" fill="#D1FAE5"/>
+        <text x="1191" y="662" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">0 silent loss</text>
+        <text x="1312" y="662" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E40AF">P5, P3c</text>
+
+        <!-- Row Divider Lines -->
+        <line x1="32" y1="190" x2="1452" y2="190" stroke="#E2E8F0" stroke-width="1"/>
+        <line x1="32" y1="252" x2="1452" y2="252" stroke="#E2E8F0" stroke-width="1"/>
+        <line x1="32" y1="314" x2="1452" y2="314" stroke="#E2E8F0" stroke-width="1"/>
+        <line x1="32" y1="376" x2="1452" y2="376" stroke="#E2E8F0" stroke-width="1"/>
+        <line x1="32" y1="438" x2="1452" y2="438" stroke="#E2E8F0" stroke-width="1"/>
+        <line x1="32" y1="500" x2="1452" y2="500" stroke="#E2E8F0" stroke-width="1"/>
+        <line x1="32" y1="562" x2="1452" y2="562" stroke="#E2E8F0" stroke-width="1"/>
+        <line x1="32" y1="624" x2="1452" y2="624" stroke="#E2E8F0" stroke-width="1"/>
+
+        <!-- Right Panel: 3 Config & Proof Cards -->
+        <rect x="1484" y="84" width="804" height="192" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+        <text x="1504" y="112" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#92400E">MOSQUITTO REQUIRED CONFIG (mosquitto.conf)</text>
+        <text x="1504" y="138" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• persistence true + SSD persistence_location (survives clean restarts)</text>
+        <text x="1504" y="160" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• autosave_interval 5 (down from 1800s default; limits hard-kill RAM gap)</text>
+        <text x="1504" y="182" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• max_queued_messages 400000 (~1h @ 100 msg/s; ~400 MB RAM @ 1 KB)</text>
+        <text x="1504" y="204" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• max_inflight_messages 20 (&gt;= influxdb.batch.max-messages)</text>
+        <text x="1504" y="226" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• Leave persistent_client_expiration UNSET + Windows Service auto-restart</text>
+        <text x="1504" y="252" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#78350F">Monitor: $SYS/broker/store/messages/count &amp; $SYS/broker/messages/dropped</text>
+
+        <rect x="1484" y="294" width="804" height="192" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+        <text x="1504" y="322" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#1E40AF">SPRING &amp; RELAY INVARIANTS (application.yml)</text>
+        <text x="1504" y="348" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• Fixed mqtt.client-id: &quot;kepware-spring-subscriber&quot; (NEVER randomize!)</text>
+        <text x="1504" y="370" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• cleanSession=false · manualAcks=true · qos=1 · reconnect-delay-ms=5000</text>
+        <text x="1504" y="392" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• influxdb.batch: max-size=1000, max-messages=20, flush=1000ms, queue=1000</text>
+        <text x="1504" y="414" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• telemetry.require-complete-snapshot=true (protected by startup hydration)</text>
+        <text x="1504" y="436" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">• edge-relay: overlap-seconds=25, retention-days=7, DB insert-time/ID cursor</text>
+        <text x="1504" y="462" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1E3A8A">Single-instance assumption: in-memory cache/queue is not safe for multi-replica</text>
+
+        <rect x="1484" y="504" width="804" height="194" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+        <text x="1504" y="532" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" fill="#065F46">QA PASS CRITERIA &amp; PROOF QUERIES</text>
+        <text x="1504" y="558" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Simulator: monotonic RAMP (+1/s), alert sawtooth (&gt;80 / &lt;50), ON_CHANGE sparse</text>
+        <text x="1504" y="580" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• InfluxDB SQL: LAG(time) check (time_gap &gt; 2s OR seq_delta &lt;&gt; 1) → 0 rows</text>
+        <text x="1504" y="602" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Duplicate Replay Check: COUNT(*) = COUNT(DISTINCT time) per device</text>
+        <text x="1504" y="624" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="400" fill="#334155">• Alert Audit: expected_crossings == PG alert_events == Influx asset_alerts</text>
+        <rect x="1504" y="644" width="764" height="36" rx="8" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2"/>
+        <text x="1886" y="666" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#065F46" text-anchor="middle">Verify via GET /api/durability/health · GET /api/telemetry/status · GET /api/dlq/status</text>
+      </g>
+    </svg>
+  </div>
+</div>
+
+<div id="toast" class="toast">Copied! Paste in Figma (Ctrl+V)</div>
+
+<script>
+  const serializer = new XMLSerializer();
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(window.__toastTimer);
+    window.__toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  async function writeClipboard(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Copied ' + label + ' — press Ctrl+V in Figma!');
+    } catch (err) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast('Copied ' + label + ' — press Ctrl+V in Figma!');
+    }
+  }
+
+  function copyFullBoard() {
+    const svg = document.getElementById('showcase-svg');
+    const clone = svg.cloneNode(true);
+    clone.removeAttribute('style');
+    const xml = serializer.serializeToString(clone);
+    writeClipboard(xml, 'Full Board SVG');
+  }
+
+  function copyFrame(groupId, width, height) {
+    const group = document.getElementById(groupId);
+    if (!group) return;
+    const wrapper = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    wrapper.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    wrapper.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+    wrapper.setAttribute('width', String(width));
+    wrapper.setAttribute('height', String(height));
+    wrapper.setAttribute('fill', 'none');
+
+    const clone = group.cloneNode(true);
+    clone.removeAttribute('transform');
+    wrapper.appendChild(clone);
+
+    const xml = serializer.serializeToString(wrapper);
+    writeClipboard(xml, groupId.replace(/_/g, ' '));
+  }
+
+  function downloadSvg() {
+    const svg = document.getElementById('showcase-svg');
+    const clone = svg.cloneNode(true);
+    clone.removeAttribute('style');
+    const xml = serializer.serializeToString(clone);
+    const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'figma-durability-showcase.svg';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Downloaded figma-durability-showcase.svg');
+  }
+
+  function toggleMermaid() {
+    document.getElementById('mermaid-drawer').classList.toggle('open');
+  }
+
+  function copyTextById(id, label) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    writeClipboard(el.textContent, label);
+  }
+
+  function setZoom(mode) {
+    const svg = document.getElementById('showcase-svg');
+    const holder = document.getElementById('board-holder');
+    document.querySelectorAll('[id^="zoom-"]').forEach(b => b.classList.remove('active-zoom'));
+    if (mode === 'fit') {
+      document.getElementById('zoom-fit').classList.add('active-zoom');
+      const avail = Math.max(600, window.innerWidth - 64);
+      const scale = Math.min(1, avail / 2400);
+      svg.style.width = Math.round(2400 * scale) + 'px';
+      svg.style.height = Math.round(2840 * scale) + 'px';
+      holder.style.width = svg.style.width;
+    } else {
+      const btnId = 'zoom-' + Math.round(mode * 100);
+      const btn = document.getElementById(btnId);
+      if (btn) btn.classList.add('active-zoom');
+      svg.style.width = Math.round(2400 * mode) + 'px';
+      svg.style.height = Math.round(2840 * mode) + 'px';
+      holder.style.width = svg.style.width;
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    if (document.getElementById('zoom-fit').classList.contains('active-zoom')) {
+      setZoom('fit');
+    }
+  });
+  setZoom('fit');
+</script>
+</body>
+</html>

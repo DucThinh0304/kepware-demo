@@ -40,6 +40,7 @@ import com.fpt.kepware.service.InfluxDbTelemetryService;
 import com.fpt.kepware.service.IotGatewayService;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 import com.fpt.kepware.service.SignalService;
+import com.fpt.kepware.service.UpstreamRelayClient;
 import com.fpt.kepware.service.onboarding.DeviceTemplateCatalog.ResolvedDeviceSpec;
 import com.fpt.kepware.service.onboarding.DeviceTemplateCatalog.ResolvedMetric;
 import com.fpt.kepware.service.onboarding.OnboardingCsvParser.ParseError;
@@ -80,6 +81,7 @@ public class DeviceOnboardingService {
     private final DeviceRegistryCache registryCache;
     private final InfluxDbTelemetryService influxDbTelemetryService;
     private final @Nullable DeviceSnapshotCache snapshotCache;
+    private final @Nullable UpstreamRelayClient upstreamRelayClient;
 
     public DeviceOnboardingService(
             OnboardingProperties props,
@@ -93,7 +95,23 @@ public class DeviceOnboardingService {
             DeviceRegistryCache registryCache,
             InfluxDbTelemetryService influxDbTelemetryService) {
         this(props, csvParser, templateCatalog, channelService, deviceService, signalService,
-                iotGatewayService, repository, registryCache, influxDbTelemetryService, null);
+                iotGatewayService, repository, registryCache, influxDbTelemetryService, null, null);
+    }
+
+    public DeviceOnboardingService(
+            OnboardingProperties props,
+            OnboardingCsvParser csvParser,
+            DeviceTemplateCatalog templateCatalog,
+            ChannelService channelService,
+            DeviceService deviceService,
+            SignalService signalService,
+            IotGatewayService iotGatewayService,
+            OnboardedDeviceRepository repository,
+            DeviceRegistryCache registryCache,
+            InfluxDbTelemetryService influxDbTelemetryService,
+            @Nullable DeviceSnapshotCache snapshotCache) {
+        this(props, csvParser, templateCatalog, channelService, deviceService, signalService,
+                iotGatewayService, repository, registryCache, influxDbTelemetryService, snapshotCache, null);
     }
 
     @Autowired
@@ -108,7 +126,8 @@ public class DeviceOnboardingService {
             OnboardedDeviceRepository repository,
             DeviceRegistryCache registryCache,
             InfluxDbTelemetryService influxDbTelemetryService,
-            @Nullable DeviceSnapshotCache snapshotCache) {
+            @Nullable DeviceSnapshotCache snapshotCache,
+            @Nullable UpstreamRelayClient upstreamRelayClient) {
         this.props = props;
         this.csvParser = csvParser;
         this.templateCatalog = templateCatalog;
@@ -120,6 +139,7 @@ public class DeviceOnboardingService {
         this.registryCache = registryCache;
         this.influxDbTelemetryService = influxDbTelemetryService;
         this.snapshotCache = snapshotCache;
+        this.upstreamRelayClient = upstreamRelayClient;
     }
 
     /**
@@ -235,7 +255,7 @@ public class DeviceOnboardingService {
 
         if (deleteFromKepware) {
             String mqttAgent = entity.getKepwareMqttAgent();
-            if (mqttAgent != null && !mqttAgent.isBlank()) {
+            if (mqttAgent != null && !mqttAgent.isBlank() && !"EDGE_RELAY".equals(mqttAgent)) {
                 for (OnboardedMonitorEntity monitor : entity.getMonitors()) {
                     String itemName = resolveIotItemName(entity, monitor);
                     if (deleteIfPresent(() -> iotGatewayService.deleteIotItem(
@@ -255,6 +275,14 @@ public class DeviceOnboardingService {
         }
 
         repository.delete(entity);
+
+        if (upstreamRelayClient != null && upstreamRelayClient.shouldSyncOnboarding()) {
+            try {
+                upstreamRelayClient.deleteDevice(entity.getSerialNumber());
+            } catch (Exception relayErr) {
+                warnings.add("Upstream relay unregister failed: " + relayErr.getMessage());
+            }
+        }
 
         DeviceKey key = new DeviceKey(entity.getKepwareChannel(), entity.getKepwareDevice());
         registryCache.unregister(key);
@@ -359,7 +387,9 @@ public class DeviceOnboardingService {
                     spec.warnings());
         }
 
-        String mqttAgent = resolveMqttAgentName(spec.publishMode());
+        String mqttAgent = (upstreamRelayClient != null && upstreamRelayClient.shouldDisableIotGatewayMqtt())
+                ? "EDGE_RELAY"
+                : resolveMqttAgentName(spec.publishMode());
 
         // Compute existing vs new monitors for idempotent upsert
         Map<String, OnboardedMonitorEntity> existingMonitorsByLower = new LinkedHashMap<>();
@@ -429,23 +459,26 @@ public class DeviceOnboardingService {
         List<OnboardedMonitorEntity> newlyPersistedMonitors = new ArrayList<>();
 
         try {
+            boolean useIotGateway = !(upstreamRelayClient != null && upstreamRelayClient.shouldDisableIotGatewayMqtt());
             // 1. Dedicated 1:1 Channel named after serial_number
             boolean channelCreated = ensureChannel(spec);
             // 2. Single Device inside that channel
             boolean deviceCreated = ensureDevice(spec);
             // 3. Tag Group inside that device
             boolean groupCreated = ensureTagGroup(spec);
-            // 4. IoT Gateway MQTT Client agent for the device's publish mode
-            ensureMqttAgent(spec.publishMode(), mqttAgent);
+            // 4. IoT Gateway MQTT Client agent for the device's publish mode (skipped when edge-relay owns MQTT)
+            if (useIotGateway) {
+                ensureMqttAgent(spec.publishMode(), mqttAgent);
+            }
 
-            // 5. Provision each monitored metric (Kepware Tag + IoT Gateway Item)
+            // 5. Provision each monitored metric (Kepware Tag + optional IoT Gateway Item)
             for (ResolvedMetric metric : spec.metrics()) {
                 boolean knownInDb = existingMonitorsByLower.containsKey(metric.metricName().toLowerCase(Locale.ROOT));
                 try {
                     boolean tagCreated = ensureSignal(spec, metric);
                     String serverTag = spec.kepwareChannel() + "." + spec.kepwareDevice()
                             + "." + spec.kepwareTagGroup() + "." + metric.kepwareTagName();
-                    boolean itemCreated = ensureIotItem(mqttAgent, serverTag, spec.publishMode(), metric);
+                    boolean itemCreated = useIotGateway && ensureIotItem(mqttAgent, serverTag, spec.publishMode(), metric);
 
                     if (!knownInDb) {
                         OnboardedMonitorEntity monitorEntity = new OnboardedMonitorEntity();
@@ -506,6 +539,17 @@ public class DeviceOnboardingService {
             OnboardedDeviceEntity saved = repository.save(entity);
             registryCache.register(saved);
 
+            List<String> resultWarnings = new ArrayList<>(spec.warnings());
+            if (upstreamRelayClient != null && upstreamRelayClient.shouldSyncOnboarding()) {
+                try {
+                    upstreamRelayClient.upsertDevice(saved);
+                } catch (Exception relayErr) {
+                    log.warn("Failed syncing device {} to upstream relay: {}",
+                            saved.getSerialNumber(), relayErr.getMessage());
+                    resultWarnings.add("Upstream relay sync failed: " + relayErr.getMessage());
+                }
+            }
+
             if (!monitorErrors.isEmpty()) {
                 return new DeviceProvisioningResult(
                         spec.serialNumber(),
@@ -520,7 +564,7 @@ public class DeviceOnboardingService {
                         mqttAgent,
                         List.copyOf(createdMonitors),
                         List.copyOf(alreadyExistingMonitors),
-                        spec.warnings(),
+                        List.copyOf(resultWarnings),
                         String.join("; ", monitorErrors));
             }
 
@@ -546,7 +590,7 @@ public class DeviceOnboardingService {
                     mqttAgent,
                     List.copyOf(createdMonitors),
                     List.copyOf(alreadyExistingMonitors),
-                    spec.warnings(),
+                    List.copyOf(resultWarnings),
                     null);
         } catch (Exception e) {
             log.error("Failed to provision device serial={} (channel={}): {}",

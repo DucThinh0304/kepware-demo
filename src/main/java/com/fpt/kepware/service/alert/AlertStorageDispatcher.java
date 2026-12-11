@@ -22,6 +22,7 @@ import com.fpt.kepware.entity.AlertOutboxEntity;
 import com.fpt.kepware.exception.AlertRuleException;
 import com.fpt.kepware.repository.AlertEventRepository;
 import com.fpt.kepware.repository.AlertOutboxRepository;
+import com.fpt.kepware.service.ExternalMqttBridgeService;
 import com.fpt.kepware.service.alert.AlertDiskSpool.PendingAlertOp;
 import com.fpt.kepware.service.alert.InfluxDbAlertStorageService.AlertPointPayload;
 
@@ -63,6 +64,7 @@ public class AlertStorageDispatcher {
     private final ObjectMapper objectMapper;
     private final @Nullable AlertDiskSpool alertDiskSpool;
     private final @Nullable AlertOutboxRepository alertOutboxRepository;
+    private final @Nullable ExternalMqttBridgeService externalMqttBridge;
 
     private final AtomicLong postgresWrites = new AtomicLong();
     private final AtomicLong postgresFailures = new AtomicLong();
@@ -72,7 +74,18 @@ public class AlertStorageDispatcher {
             AlertEventRepository alertEventRepository,
             InfluxDbAlertStorageService influxAlertStorage,
             ObjectMapper objectMapper) {
-        this(alertProperties, alertEventRepository, influxAlertStorage, objectMapper, null, null);
+        this(alertProperties, alertEventRepository, influxAlertStorage, objectMapper, null, null, null);
+    }
+
+    public AlertStorageDispatcher(
+            AlertProperties alertProperties,
+            AlertEventRepository alertEventRepository,
+            InfluxDbAlertStorageService influxAlertStorage,
+            ObjectMapper objectMapper,
+            @Nullable AlertDiskSpool alertDiskSpool,
+            @Nullable AlertOutboxRepository alertOutboxRepository) {
+        this(alertProperties, alertEventRepository, influxAlertStorage, objectMapper,
+                alertDiskSpool, alertOutboxRepository, null);
     }
 
     @Autowired
@@ -82,13 +95,15 @@ public class AlertStorageDispatcher {
             InfluxDbAlertStorageService influxAlertStorage,
             ObjectMapper objectMapper,
             @Nullable AlertDiskSpool alertDiskSpool,
-            @Nullable AlertOutboxRepository alertOutboxRepository) {
+            @Nullable AlertOutboxRepository alertOutboxRepository,
+            @Nullable ExternalMqttBridgeService externalMqttBridge) {
         this.alertProperties = alertProperties;
         this.alertEventRepository = alertEventRepository;
         this.influxAlertStorage = influxAlertStorage;
         this.objectMapper = objectMapper;
         this.alertDiskSpool = alertDiskSpool;
         this.alertOutboxRepository = alertOutboxRepository;
+        this.externalMqttBridge = externalMqttBridge;
     }
 
     /**
@@ -148,6 +163,8 @@ public class AlertStorageDispatcher {
                     triggeredAt));
         }
 
+        forwardExternalAlert("ALERT_OPEN", rule, publishMode, renderedMessage, triggeredAt);
+
         return savedAlertId;
     }
 
@@ -195,6 +212,20 @@ public class AlertStorageDispatcher {
                     rule.mvelExpression(),
                     snapshotJson,
                     resolvedAt));
+        }
+
+        forwardExternalAlert("ALERT_RESOLVED", rule, publishMode, resolvedMessage, resolvedAt);
+    }
+
+    private void forwardExternalAlert(
+            String eventType, AlertRule rule, String publishMode, String message, Instant timestamp) {
+        if (externalMqttBridge == null || !externalMqttBridge.isEnabled()) {
+            return;
+        }
+        try {
+            externalMqttBridge.publishAlertEvent(eventType, rule, publishMode, message, timestamp);
+        } catch (Exception e) {
+            log.warn("External MQTT alert enqueue failed (local alert unaffected): {}", e.getMessage());
         }
     }
 
