@@ -1,6 +1,8 @@
 # kepware
 
-A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing a Kepware server (Configuration API + IoT Gateway MQTT ingestion + InfluxDB 3 Core SQL storage & CSV export).
+A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing a Kepware server (Configuration API + DataLogger storage path into PostgreSQL and InfluxDB 3 Core + IoT Gateway MQTT live view + SQL querying & CSV export).
+
+> **Direction:** telemetry is stored through Kepware DataLogger + Store & Forward → PostgreSQL → Spring → InfluxDB. MQTT is used only for the live view. See [docs/datalogger-architecture-v6.md](docs/datalogger-architecture-v6.md) (phase 1 in progress) and [docs/adr/0001-datalogger-storage-path.md](docs/adr/0001-datalogger-storage-path.md).
 
 ## Requirements & Feature Coverage (15 Requirements)
 
@@ -11,7 +13,7 @@ A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing 
 | 3 | Create/Update/Delete group signals and signals based on Asset | Implemented | `SignalController` (`/api/assets/{asset}/signal-groups...`) |
 | 4 | Configure MQTT clients and REST servers in Kepware IoT Gateway | Implemented | `IotGatewayController` (`/api/iot-gateway/...`) |
 | 5 | Configure MQTT clients with `CYCLE` and `ON_CHANGE` modes | Implemented | `IotGatewayService` (`PublishMode`) |
-| 6 | Subscribe to agent callback topics and process messages | Implemented | `MqttSubscriberService`, `KepwarePayloadParser`, `DeviceSnapshotCache`, `InfluxDbTelemetryService` |
+| 6 | Subscribe to agent callback topics and process messages | Implemented (moving to live view only) | `MqttSubscriberService`, `KepwarePayloadParser`; storage moves to `TelemetryIngestor` (DataLogger → PostgreSQL → InfluxDB) |
 | 7 | Export data from InfluxDB 3 to CSV | Implemented | `CsvExportService`, `GET /api/telemetry/export/csv` |
 | 8 | Read/write OPC-UA tag values via Eclipse Milo | Implemented | `OpcUaController`, `OpcUaClientService` (`/api/opcua/...`) |
 | 9 | Enable or disable assets via OPC-UA write operations | Implemented | `AssetController` (`GET /status`, `PUT /enable`, `PUT /disable` via `_System._Enabled`) |
@@ -19,7 +21,7 @@ A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing 
 | 11 | Configure retry mechanism for Kepware API calls | Implemented | Spring Framework 7 `RetryTemplate` in `KepwareClient` (exponential backoff on socket drops / 5xx) |
 | 12 | Improve error handling and structured logging | Implemented | `ApiError`, `OpcUaException`, `AlertRuleException`, `GlobalExceptionHandler`, `CorrelationIdFilter`, structured logs (`json-logs` profile) |
 | 13 | CRUD multi-condition asset alert rules (CSV folder + in-memory cache) & dual PostgreSQL / InfluxDB 3 alert storage | Implemented | `CsvAlertRuleStore`, `AlertRuleController` (`/api/alert-rules`), `AlertController` (`/api/alerts`), `AlertRuleService`, `AlertStorageDispatcher`, `InfluxDbAlertStorageService` |
-| 14 | Evaluate business rules using sandboxed, pre-compiled MVEL expression engine | Implemented | `MvelRuleEngine`, `RuleExpressionBuilder`, `AlertEvaluationService` (hooked into real-time MQTT pipeline) |
+| 14 | Evaluate business rules using sandboxed, pre-compiled MVEL expression engine | Implemented | `MvelRuleEngine`, `RuleExpressionBuilder`, `AlertEvaluationService` (moving into the `TelemetryIngestor` loop) |
 | 15 | Dynamic per-file CSV signal filtering via MVEL producing a new filtered CSV file | Implemented | `CsvFilterService`, `POST /api/telemetry/filter/csv`, `POST /api/telemetry/export/csv/filtered`, `GET /api/telemetry/export/csv?expression=...` |
 | 16 | Zero-config CSV device onboarding (1:1 channel per `serial_number`, template + Simulator fallback, idempotent upsert) | Implemented | `OnboardingController` (`/api/onboarding/...`), `DeviceOnboardingService`, `DeviceTemplateCatalog`, `OnboardingCsvParser`, `DeviceRegistryCache` |
 
@@ -32,7 +34,7 @@ A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing 
 | signal group | tag group | `SignalController` | `SignalService` |
 | signal | tag | `SignalController` | `SignalService` |
 | IoT Gateway MQTT client / REST server / IoT item | same | `IotGatewayController` | `IotGatewayService` |
-| telemetry status / snapshots / SQL query / CSV export | MQTT → InfluxDB 3 | `TelemetryController` | `TelemetryProcessingService`, `InfluxDbTelemetryService`, `CsvExportService` |
+| telemetry status / snapshots / SQL query / CSV export | DataLogger → PostgreSQL → InfluxDB 3 | `TelemetryController` | `InfluxDbTelemetryService`, `CsvExportService` (ingestion: `TelemetryIngestor`) |
 
 ## IoT Gateway Publish Mode & Telemetry Pipeline
 
@@ -49,8 +51,9 @@ IoT item names come from the tag: `Channel1.Asset001.Temp` becomes `Channel1_Ass
 ```text
 Config CRUD:  Controller -> Service -> Caffeine Cache -> KepwareClient (RetryTemplate) -> Kepware Config API (:57512)
 Onboarding:   OnboardingController -> DeviceOnboardingService -> Kepware Config API + PostgreSQL + DeviceRegistryCache
-Telemetry:    Kepware / ThingWorx -> Mosquitto (:1883) -> MqttSubscriberService (manual acks) -> TelemetryProcessingService (raw DLQ) -> DeviceSnapshotCache -> BatchWriter -> InfluxDB 3 (:8181) / telemetry.lp
-Alerts:       TelemetryProcessingService -> AlertEvaluationService (MVEL sandbox + stale guard) -> AlertStorageDispatcher -> PostgreSQL (alert_events + AlertDiskSpool/alert_outbox) & BatchWriter -> InfluxDB 3 (asset_alerts / alerts.lp)
+Storage:      Kepware DataLogger (Store & Forward) -> PostgreSQL telemetry_landing -> TelemetryIngestor -> DeviceSnapshotCache -> InfluxDB 3 (:8181) / telemetry.lp
+Alerts:       TelemetryIngestor -> AlertEvaluationService (MVEL sandbox, late flag) -> AlertStorageDispatcher -> PostgreSQL (alert_events) & InfluxDB 3 (asset_alerts / alerts.lp)
+Live view:    Kepware IoT Gateway -> Mosquitto (:1883) -> MqttSubscriberService -> live-view cache (not stored)
 Read/Query:   TelemetryController / SqlQueryController (/api/sql/query) / DeadLetterController (/api/dlq) -> InfluxDB 3 / PostgreSQL / CsvFilterService / CsvExportService
 ```
 
@@ -110,6 +113,8 @@ Environmental_Sensor,SN-ENV-001,Cleanroom Sensor North,"temperature;humidity;co2
 ## Documentation & Utilities
 
 - [sample-devices.csv](sample-devices.csv) — Ready-to-upload sample CSV for zero-config device onboarding
-- [docs/data-durability.md](docs/data-durability.md) — no-data-loss setup: Kepware QoS, Mosquitto config, failure matrix, acceptance test
-- [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md) — Current system architecture & Mermaid flow diagrams (+ legacy [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg))
+- [docs/datalogger-architecture-v6.md](docs/datalogger-architecture-v6.md) — storage architecture, phases, open questions
+- [docs/demo-data-loss.md](docs/demo-data-loss.md) — 4-asset demo proving no data loss
+- [docs/adr/0001-datalogger-storage-path.md](docs/adr/0001-datalogger-storage-path.md) — why the storage path changed
+- [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md) — architecture & Mermaid flow diagrams
 - [test.http](test.http) — Ready-to-run HTTP requests for every endpoint

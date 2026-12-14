@@ -1,8 +1,10 @@
 # System Architecture & Flow Diagrams (Kepware Integration Platform)
 
-Up-to-date Mermaid architecture and sequence diagrams reflecting the current Spring Boot (`4.1.2`, Java `21`) implementation, including **Zero-Config CSV/JSON Device Onboarding**, **ThingWorx/Kepware Payload Compatibility**, **No-Data-Loss Telemetry Batching & Raw DLQ**, **Event-Time Snapshot Cache & Startup Hydration**, **Two-Tier Alert Outbox & Batching**, **DLQ Inspection/Replay**, **SafeExpressionEngine Sandboxing**, and **Read-Only SQL Querying**.
-
-> Legacy static 2x3 overview SVG (predates onboarding & durability hardening): [docs/sequence-diagrams.svg](docs/sequence-diagrams.svg)
+Mermaid diagrams for the Spring Boot (`4.1.2`, Java `21`) backend. Telemetry is stored through
+**Kepware DataLogger + Store & Forward → PostgreSQL → Spring `TelemetryIngestor` → InfluxDB 3**; MQTT
+is used only for the live view. Sections 1–4 show that storage path (being built in phase 1, see
+[docs/datalogger-architecture-v6.md](docs/datalogger-architecture-v6.md)); sections 5–11 show the
+rest of the application.
 
 ---
 
@@ -10,304 +12,121 @@ Up-to-date Mermaid architecture and sequence diagrams reflecting the current Spr
 
 ```mermaid
 flowchart TB
-    subgraph Edge["External / Edge Systems & Clients"]
-        Clients["Browser UI / REST Clients"]
-        KepConfig["KEPServerEX Config API (:57512)"]
-        KepOpcUa["KEPServerEX OPC-UA (:49320)"]
-        KepGateway["KEPServerEX IoT Gateway"]
-        TwxRelay["ThingWorx / Relay Publisher"]
-        Broker["Mosquitto Broker (:1883, QoS 1)"]
+    subgraph Kepware["Kepware Server"]
+        Dev["Channel &lt;serial&gt; / Device &lt;device_name&gt; / Monitored tags"]
+        DL["DataLogger (narrow, Store & Forward)"]
+        SF[("Store & Forward file (disk)")]
+        GW["IoT Gateway MQTT"]
+        Cfg["Config API (:57512)"]
+        Ua["OPC-UA (:49320)"]
     end
 
-    subgraph App["Spring Boot Application (KepwareApplication)"]
-        subgraph Control["Control, Onboarding & OPC-UA"]
-            CtrlConfig["Channel / Asset / Signal / IotGateway / Cache Controllers"]
-            CtrlOnboard["OnboardingController (/api/onboarding)"]
-            CtrlOpcUa["OpcUaController (/api/opcua)"]
-            CaffCache["Caffeine Metadata Cache (channels, devices, tagGroups, signals, iotAgents, iotItems)"]
-            KepClient["KepwareClient (RetryTemplate)"]
-            OnboardSvc["DeviceOnboardingService + DeviceTemplateCatalog + DeviceRegistryCache"]
-            OpcUaSvc["OpcUaClientService (Eclipse Milo)"]
-        end
-
-        subgraph Telemetry["Telemetry Ingestion & Durability"]
-            MqttSub["MqttSubscriberService (Paho cleanSession=false, manualAcks=true)"]
-            TelProc["TelemetryProcessingService"]
-            Parser["KepwarePayloadParser (Kepware narrow + ThingWorx properties/tags)"]
-            SnapCache["DeviceSnapshotCache (newest-wins per-tag event time)"]
-            Hydrator["DeviceSnapshotHydrator"]
-            InfluxTel["InfluxDbTelemetryService"]
-            TelBatch["BatchWriter (influx-batch-writer)"]
-        end
-
-        subgraph Alerts["Alerts & Durability"]
-            CtrlRule["AlertRuleController (/api/alert-rules)"]
-            RuleSvc["AlertRuleService"]
-            RuleStore["CsvAlertRuleStore (RuleCacheSnapshot)"]
-            Sandbox["RuleExpressionBuilder + MvelRuleEngine (SafeExpressionEngine)"]
-            AlertEval["AlertEvaluationService (stale guard + bad-quality hold)"]
-            AlertDisp["AlertStorageDispatcher (scheduled drain 5s)"]
-            DiskSpool["AlertDiskSpool"]
-            InfluxAlert["InfluxDbAlertStorageService"]
-            AlertBatch["BatchWriter (influx-alert-writer)"]
-        end
-
-        subgraph QueryDlq["Query, Export & DLQ"]
-            CtrlTel["TelemetryController (/api/telemetry)"]
-            CtrlAlert["AlertController (/api/alerts)"]
-            CtrlSql["SqlQueryController (/api/sql/query)"]
-            SqlSvc["SqlQueryService (single SELECT/WITH)"]
-            CtrlDlq["DeadLetterController (/api/dlq)"]
-            DlqSvc["DeadLetterService"]
-            CsvSvc["CsvFilterService + CsvExportService"]
-        end
+    subgraph Storage["Storage"]
+        Landing[("PostgreSQL telemetry_landing")]
+        PG[("PostgreSQL alert_events, onboarded_devices")]
+        Influx[("InfluxDB 3 device_telemetry, asset_alerts")]
     end
 
-    subgraph Stores["Data Stores & Local Disk"]
-        InfluxTelTbl[("InfluxDB 3 (:8181) device_telemetry")]
-        InfluxAlertTbl[("InfluxDB 3 (:8181) asset_alerts")]
-        PgOnboard[("PostgreSQL onboarded_devices / onboarded_monitors")]
-        PgAlerts[("PostgreSQL alert_events / alert_outbox")]
-        DiskRules["./alert-rules/*.csv"]
-        DiskTemplates["./device-templates/*.json"]
-        DiskRawDlq["./dead-letter/raw-mqtt.log"]
-        DiskTelLp["./dead-letter/telemetry.lp"]
-        DiskAlertSpool["./dead-letter/alerts-outbox.jsonl"]
-        DiskAlertLp["./dead-letter/alerts.lp"]
+    Broker["Mosquitto (:1883), live view only"]
+
+    subgraph Spring["Spring Boot (:8080), single instance"]
+        Ingest["TelemetryIngestor"]
+        Cache["DeviceSnapshotCache"]
+        Alerts["AlertEvaluationService + AlertStorageDispatcher"]
+        Live["MqttSubscriberService -> live-view cache"]
+        Api["REST API: onboarding, Kepware CRUD, OPC-UA, alert rules, query/export, SQL"]
+        Bridge["ExternalMqttBridgeService (optional)"]
     end
 
-    KepGateway -->|MQTT publish QoS 1| Broker
-    TwxRelay -->|MQTT publish QoS 1| Broker
-    Broker -->|deliver + manual PUBACK| MqttSub
-
-    MqttSub --> TelProc
-    TelProc --> Parser
-    TelProc --> SnapCache
-    TelProc -->|stale/empty/invalid JSON| DiskRawDlq
-    TelProc --> InfluxTel
-    TelProc --> AlertEval
-    Hydrator -->|startup hydrate| SnapCache
-    InfluxTel --> TelBatch
-    TelBatch -->|writePoints| InfluxTelTbl
-    TelBatch -->|4xx rejected| DiskTelLp
-
-    CtrlRule --> RuleSvc --> RuleStore
-    RuleSvc --> Sandbox
-    RuleStore <--> DiskRules
-    AlertEval --> RuleSvc
-    AlertEval --> Sandbox
-    AlertEval --> AlertDisp
-    AlertDisp --> PgAlerts
-    AlertDisp <--> DiskSpool
-    DiskSpool <--> DiskAlertSpool
-    AlertDisp --> InfluxAlert
-    InfluxAlert --> AlertBatch
-    AlertBatch -->|writePoints| InfluxAlertTbl
-    AlertBatch -->|4xx rejected| DiskAlertLp
-
-    Clients --> CtrlConfig
-    Clients --> CtrlOnboard
-    Clients --> CtrlOpcUa
-    Clients --> CtrlRule
-    Clients --> CtrlTel
-    Clients --> CtrlAlert
-    Clients --> CtrlSql
-    Clients --> CtrlDlq
-
-    CtrlConfig --> CaffCache --> KepClient --> KepConfig
-    CtrlOnboard --> OnboardSvc
-    OnboardSvc --> DiskTemplates
-    OnboardSvc --> KepClient
-    OnboardSvc --> PgOnboard
-    CtrlOpcUa --> OpcUaSvc --> KepOpcUa
-    CtrlConfig --> OpcUaSvc
-
-    CtrlTel --> InfluxTel
-    CtrlTel --> CsvSvc
-    CtrlAlert --> AlertDisp
-    CtrlAlert --> CsvSvc
-    CtrlSql --> SqlSvc
-    SqlSvc -->|READ ONLY tx| PgAlerts
-    SqlSvc -->|Arrow Flight SQL| InfluxTelTbl
-    CtrlDlq --> DlqSvc
-    DlqSvc --> DiskTelLp
-    DlqSvc --> DiskAlertLp
-    DlqSvc --> DiskRawDlq
-    DlqSvc --> AlertDisp
+    Dev --> DL
+    DL -- "PostgreSQL down" --> SF
+    SF -- "drain" --> Landing
+    DL --> Landing
+    Landing --> Ingest
+    Ingest --> Cache --> Influx
+    Ingest --> Alerts --> PG
+    Dev --> GW --> Broker --> Live
+    Api --> Cfg
+    Api --> Ua
+    Api --> Influx
+    Api --> PG
+    Alerts --> Bridge
 ```
 
 ---
 
-## 2. Startup & State Hydration Flow
+## 2. Ingest Transaction (TelemetryIngestor, every 1 s)
 
 ```mermaid
 sequenceDiagram
-    participant Boot as Spring Boot Lifecycle
-    participant Rules as CsvAlertRuleStore
-    participant Reg as DeviceRegistryCache
-    participant Mqtt as MqttSubscriberService
-    participant Hyd as DeviceSnapshotHydrator
-    participant Snap as DeviceSnapshotCache
-    participant Eval as AlertEvaluationService
+    participant Ing as TelemetryIngestor
     participant PG as PostgreSQL
-    participant Influx as InfluxDB 3 (:8181)
+    participant Cache as DeviceSnapshotCache
+    participant Influx as InfluxDB 3
+    participant Alert as AlertEvaluationService
 
-    Note over Boot: @PostConstruct phase
-    Boot->>Rules: init()
-    Rules->>Rules: Scan ./alert-rules/*.csv & compile MVEL AST via SafeExpressionEngine
-    Boot->>Mqtt: start() [async mqtt-connector thread]
-    Mqtt->>Mqtt: Connect cleanSession=false, manualAcks=true, fixed clientId & subscribe
-
-    Note over Boot: ApplicationReadyEvent phase
-    Boot->>Reg: hydrateOnStartup()
-    Reg->>PG: findAll() from onboarded_devices
-    PG-->>Reg: RegisteredDeviceMeta (serial_number, device_type, expectedTagCount)
-    Boot->>Hyd: hydrateOnStartup()
-    Hyd->>PG: findAll() onboarded_devices
-    loop Each onboarded device
-        Hyd->>Influx: queryRecent(channel, device, range=-24h, limit=1)
-        Influx-->>Hyd: Latest device_telemetry row
-        Hyd->>Snap: hydrate(DeviceKey, tagValues, rowTime) [never overwrites newer live tags]
+    Ing->>PG: BEGIN; SELECT pending rows FOR UPDATE SKIP LOCKED
+    Ing->>Ing: parse item_id, sort by (device, item_ts), group same timestamp
+    Ing->>Cache: mergeAndGetTransition (per device, per timestamp)
+    Ing->>Influx: write snapshot rows (same tag set as before)
+    alt Influx retryable failure
+        Ing->>PG: ROLLBACK (rows stay pending; retry with backoff 0.5 s .. 30 s)
+    else Influx non-retryable 4xx
+        Ing->>Ing: append rows to ./dead-letter/telemetry.lp, continue
     end
-    Boot->>Eval: hydrateActiveStatesOnStartup()
-    Eval->>PG: findByStatusIn(OPEN, ACKNOWLEDGED) from alert_events
-    PG-->>Eval: Active alerts -> populate stateTracker firing state
-```
-
----
-
-## 3. No-Data-Loss Telemetry Ingestion Pipeline
-
-```mermaid
-sequenceDiagram
-    participant Edge as Kepware IoT Gateway / ThingWorx Relay
-    participant Broker as Mosquitto Broker (QoS 1)
-    participant Mqtt as MqttSubscriberService
-    participant Proc as TelemetryProcessingService
-    participant Parser as KepwarePayloadParser
-    participant Snap as DeviceSnapshotCache
-    participant Reg as DeviceRegistryCache
-    participant Influx as InfluxDbTelemetryService
-    participant Batch as BatchWriter (influx-batch-writer)
-    participant RawDlq as ./dead-letter/raw-mqtt.log
-    participant LpDlq as ./dead-letter/telemetry.lp
-    participant DB as InfluxDB 3 (device_telemetry)
-    participant Eval as AlertEvaluationService
-
-    Edge->>Broker: MQTT PUBLISH (Kepware narrow or ThingWorx properties/tags)
-    Broker->>Mqtt: messageArrived(topic, payload) [manualAcks=true]
-    Mqtt->>Proc: processMessage(topic, mode, rawPayload, ack)
-    Proc->>Parser: parse(rawPayload)
-
-    alt Invalid JSON or empty tag readings
-        Proc->>RawDlq: writeRawDeadLetter() append JSON line
-        alt Disk write succeeds
-            Proc->>Influx: writeSnapshots(mode, empty rows, ack)
-            Influx->>Batch: Queue empty message (keeps ack arrival order)
-        else UncheckedIOException on disk write
-            Note over Proc,Mqtt: Skip writeSnapshots -> message is NEVER acked (broker redelivers)
-        end
-    else Valid readings parsed
-        Proc->>Snap: mergeAndGetTransition(deviceKey, incoming, batchTs)
-        Note over Snap: Newest-wins per-tag timestamp; q=false clears cached value & tracks bad_quality_tags
-        alt transition.staleReplay() == true
-            Proc->>Reg: Lookup RegisteredDeviceMeta
-            Proc->>Influx: writeSnapshots(mode, incoming historical SnapshotRow, ack)
-            Note over Proc: Skip snapshot cache overwrite & skip alert evaluation
-        else Normal live reading
-            Proc->>Reg: Lookup expectedTagCount & business tags
-            alt requireCompleteSnapshot AND knownTags < expectedTags
-                Proc->>Proc: skippedIncomplete++ (buffer in cache)
-                Proc->>Influx: writeSnapshots(mode, empty rows, ack)
-            else Snapshot complete (or completeness check disabled)
-                Proc->>Influx: writeSnapshots(mode, full SnapshotRow + bad_quality_tags, ack)
-                Proc->>Eval: evaluate(deviceKey, mode, currentTags, previousTags, ts, badTags) [fault-isolated]
-            end
-        end
-    end
-
-    Batch->>DB: writePoints(batch)
-    alt Write succeeds
-        DB-->>Batch: OK
-        Batch->>Mqtt: ack.run() -> PUBACK
-    else Transient error (5xx, network, 401/403/404/408/429)
-        DB-->>Batch: Error
-        Note over Batch: Retry same batch in-order (0.5s -> 30s backoff); full queue blocks MQTT thread
-    else Non-retryable 4xx (type/schema conflict)
-        DB-->>Batch: 4xx
-        Batch->>LpDlq: Append Line Protocol
-        alt DLQ write succeeds
-            Batch->>Mqtt: ack.run() -> PUBACK
-        else DLQ write fails
-            Note over Batch: Throw & retry batch without ack
-        end
+    Ing->>Alert: evaluate (late=true if reading older than 60 s)
+    Alert->>PG: insert/update alert_events (same transaction)
+    Ing->>PG: UPDATE telemetry_landing SET ingested_at = now(); COMMIT
+    opt COMMIT fails
+        Ing->>Alert: rehydrate alert state from PostgreSQL
     end
 ```
 
+A crash before COMMIT leaves the rows pending: they are claimed again, InfluxDB overwrites the same
+points, and the alert rows were rolled back.
+
 ---
 
-## 4. Real-Time Alert Evaluation & Two-Tier Durable Storage
+## 3. Where Readings Wait During an Outage
+
+```mermaid
+flowchart LR
+    K["Kepware DataLogger"] -->|"PostgreSQL down: buffer"| SF[("Store & Forward file")]
+    SF -->|"PostgreSQL back: drain in order"| L[("telemetry_landing")]
+    K -->|normal| L
+    L -->|"Spring or InfluxDB down: rows stay pending"| L
+    L -->|"ingest + commit"| I[("InfluxDB")]
+    G["IoT Gateway"] -->|"Mosquitto down: live view freezes, storage unaffected"| M["Mosquitto"]
+```
+
+| Down | Readings wait in | Visible as |
+|---|---|---|
+| PostgreSQL | Store & Forward file | Folder size grows, then shrinks to 0 |
+| Spring | `telemetry_landing` | Pending rows rise, then drain |
+| InfluxDB | `telemetry_landing` | Pending rows rise; `INGEST_RETRY` logs |
+| Mosquitto | Nowhere | Live view frozen; InfluxDB keeps counting |
+| Kepware | Not taken | `GAP_UNRECOVERABLE` recorded |
+
+---
+
+## 4. Startup & State Hydration
 
 ```mermaid
 sequenceDiagram
-    participant Proc as TelemetryProcessingService
-    participant Eval as AlertEvaluationService
-    participant RuleSvc as AlertRuleService
-    participant Engine as MvelRuleEngine (SafeExpressionEngine)
-    participant Disp as AlertStorageDispatcher
-    participant PG as PostgreSQL (alert_events / alert_outbox)
-    participant Spool as AlertDiskSpool (alerts-outbox.jsonl)
-    participant InfluxSvc as InfluxDbAlertStorageService
-    participant AlertBatch as BatchWriter (influx-alert-writer)
-    participant AlertLp as ./dead-letter/alerts.lp
-    participant InfluxDB as InfluxDB 3 (asset_alerts)
+    participant App as Spring startup
+    participant Hyd as DeviceSnapshotHydrator
+    participant Influx as InfluxDB 3
+    participant Cache as DeviceSnapshotCache
+    participant Alert as AlertEvaluationService
+    participant PG as PostgreSQL
+    participant Ing as TelemetryIngestor
 
-    Proc->>Eval: evaluate(deviceKey, mode, current, previous, ts, badQualityTags)
-    Eval->>RuleSvc: getEnabledRulesForAsset(channel, device)
-    loop Each enabled rule
-        Eval->>Engine: evaluate(compiledRule, current, previous, metadata)
-        alt state.isStale(eventTime) == true
-            Eval->>Eval: skippedStaleEvaluations++ (skip out-of-order replay)
-        else matched == true AND (new firing OR cooldown elapsed)
-            Eval->>Disp: recordTriggeredAlert(rule, mode, renderedMsg, snapshot, ts)
-            Disp->>PG: INSERT alert_events (uq_alert_events_rule_asset_time)
-            alt Duplicate key (DataIntegrityViolationException)
-                Note over Disp: Idempotent replay -> skip both PostgreSQL & InfluxDB sinks
-            else PG write fails (outage)
-                Disp->>Spool: append PendingAlertOp(TRIGGER)
-            end
-            Disp->>InfluxSvc: writeAlert(AlertPointPayload OPEN)
-            InfluxSvc->>AlertBatch: add(Point)
-        else matched == false AND badQualityTags non-empty
-            Note over Eval: Hold current firing state (do not auto-resolve)
-        else matched == false AND rule.autoResolve == true AND firing
-            Eval->>Disp: recordResolvedAlert(rule, mode, snapshot, ts)
-            Disp->>PG: UPDATE OPEN/ACKNOWLEDGED -> RESOLVED
-            opt PG resolve fails
-                Disp->>Spool: append PendingAlertOp(RESOLVE)
-            end
-            Disp->>InfluxSvc: writeAlert(AlertPointPayload RESOLVED)
-            InfluxSvc->>AlertBatch: add(Point)
-        end
-    end
-
-    loop Scheduled every 5s (@Scheduled drainPendingAlerts)
-        Disp->>Spool: readAll()
-        Disp->>PG: Apply pending ops to alert_events (duplicates treated as done)
-        opt Apply fails while outbox table reachable
-            Disp->>PG: Save to alert_outbox (exponential backoff 5s -> 60s)
-        end
-        Disp->>Spool: replaceAll(remaining un-drained ops)
-        Disp->>PG: Query alert_outbox WHERE status='PENDING' AND next_retry_at <= now()
-        Disp->>PG: Apply & mark COMPLETED (or bump attempts + next_retry_at)
-    end
-
-    AlertBatch->>InfluxDB: writePoints(batch)
-    alt Transient error
-        Note over AlertBatch: Retry in-order (0.5s -> 30s)
-    else Non-retryable 4xx
-        AlertBatch->>AlertLp: Append Line Protocol
-    end
+    App->>Hyd: hydrate per onboarded device
+    Hyd->>Influx: latest row per device
+    Hyd->>Cache: hydrate (never overwrites newer values)
+    App->>Alert: hydrateActiveStatesOnStartup
+    Alert->>PG: load open alerts
+    App->>Ing: start loop (pending rows from the outage are ingested first, in id order)
 ```
 
 ---
