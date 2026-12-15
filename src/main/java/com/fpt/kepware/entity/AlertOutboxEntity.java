@@ -80,6 +80,9 @@ public class AlertOutboxEntity {
     @Column(name = "next_retry_at", nullable = false)
     private Instant nextRetryAt;
 
+    @Column(name = "late")
+    private Boolean late;
+
     public Long getId() {
         return id;
     }
@@ -214,5 +217,13 @@ public class AlertOutboxEntity {
 
     public void setNextRetryAt(Instant nextRetryAt) {
         this.nextRetryAt = nextRetryAt;
+    }
+
+    public Boolean getLate() {
+        return late;
+    }
+
+    public void setLate(Boolean late) {
+        this.late = late;
     }
 }

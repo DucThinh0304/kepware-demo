@@ -40,6 +40,8 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Dual-sink alert persistence dispatcher (PostgreSQL operational lifecycle + InfluxDB 3 time-series stream).
@@ -115,55 +117,96 @@ public class AlertStorageDispatcher {
             String renderedMessage,
             Map<String, Object> signalSnapshot,
             Instant triggeredAt) {
+        return recordTriggeredAlert(rule, publishMode, renderedMessage, signalSnapshot, triggeredAt, false, false);
+    }
+
+    /**
+     * Persists a newly triggered alert. When {@code failOnError=true} (transactional ingestor path),
+     * PostgreSQL failures propagate to roll back the batch and downstream Influx/MQTT side effects run
+     * only after transaction commit.
+     */
+    public Long recordTriggeredAlert(
+            AlertRule rule,
+            String publishMode,
+            String renderedMessage,
+            Map<String, Object> signalSnapshot,
+            Instant triggeredAt,
+            boolean late,
+            boolean failOnError) {
         String snapshotJson = serializeSnapshot(signalSnapshot);
         Long savedAlertId = null;
+        Boolean lateColumn = failOnError ? Boolean.valueOf(late) : (late ? Boolean.TRUE : null);
 
         if (alertProperties.storage().postgresAlertsEnabled()) {
-            try {
+            if (failOnError) {
+                if (alertEventRepository.existsByRuleIdAndChannelNameAndAssetNameAndTriggeredAt(
+                        rule.id(), rule.channelName(), rule.assetName(), triggeredAt)) {
+                    log.atWarn()
+                            .addKeyValue("event", "postgres_alert_duplicate_skipped")
+                            .addKeyValue("ruleId", rule.id())
+                            .addKeyValue("asset", rule.channelName() + "." + rule.assetName())
+                            .addKeyValue("triggeredAt", triggeredAt)
+                            .log("Duplicate triggered alert ignored");
+                    return null;
+                }
                 savedAlertId = persistTrigger(
                         rule.id(), rule.name(), rule.channelName(), rule.assetName(),
                         publishMode, rule.severity(), renderedMessage, rule.mvelExpression(),
-                        snapshotJson, triggeredAt);
+                        snapshotJson, triggeredAt, lateColumn, true);
                 postgresWrites.incrementAndGet();
-            } catch (DataIntegrityViolationException e) {
-                // Same rule + asset + event time already stored: a replay, not a new alert. Skip both sinks.
-                log.atWarn()
-                        .addKeyValue("event", "postgres_alert_duplicate_skipped")
-                        .addKeyValue("ruleId", rule.id())
-                        .addKeyValue("asset", rule.channelName() + "." + rule.assetName())
-                        .addKeyValue("triggeredAt", triggeredAt)
-                        .log("Duplicate triggered alert ignored");
-                return null;
-            } catch (Exception e) {
-                postgresFailures.incrementAndGet();
-                log.atError()
-                        .addKeyValue("event", "postgres_alert_write_failed")
-                        .addKeyValue("ruleId", rule.id())
-                        .addKeyValue("error", e.getMessage())
-                        .log("Failed to persist triggered alert to PostgreSQL; spooling for retry");
-                spoolOperation(new PendingAlertOp(
-                        OP_TRIGGER, rule.id(), rule.name(), rule.channelName(), rule.assetName(),
-                        publishMode, rule.severity(), renderedMessage, rule.mvelExpression(),
-                        snapshotJson, triggeredAt));
+            } else {
+                try {
+                    savedAlertId = persistTrigger(
+                            rule.id(), rule.name(), rule.channelName(), rule.assetName(),
+                            publishMode, rule.severity(), renderedMessage, rule.mvelExpression(),
+                            snapshotJson, triggeredAt, lateColumn, false);
+                    postgresWrites.incrementAndGet();
+                } catch (DataIntegrityViolationException e) {
+                    // Same rule + asset + event time already stored: a replay, not a new alert. Skip both sinks.
+                    log.atWarn()
+                            .addKeyValue("event", "postgres_alert_duplicate_skipped")
+                            .addKeyValue("ruleId", rule.id())
+                            .addKeyValue("asset", rule.channelName() + "." + rule.assetName())
+                            .addKeyValue("triggeredAt", triggeredAt)
+                            .log("Duplicate triggered alert ignored");
+                    return null;
+                } catch (Exception e) {
+                    postgresFailures.incrementAndGet();
+                    log.atError()
+                            .addKeyValue("event", "postgres_alert_write_failed")
+                            .addKeyValue("ruleId", rule.id())
+                            .addKeyValue("error", e.getMessage())
+                            .log("Failed to persist triggered alert to PostgreSQL; spooling for retry");
+                    spoolOperation(new PendingAlertOp(
+                            OP_TRIGGER, rule.id(), rule.name(), rule.channelName(), rule.assetName(),
+                            publishMode, rule.severity(), renderedMessage, rule.mvelExpression(),
+                            snapshotJson, triggeredAt, lateColumn));
+                }
             }
         }
 
-        if (alertProperties.storage().influxdbAlertsEnabled()) {
-            influxAlertStorage.writeAlert(new AlertPointPayload(
-                    rule.id(),
-                    rule.name(),
-                    rule.channelName(),
-                    rule.assetName(),
-                    publishMode,
-                    rule.severity(),
-                    AlertStatus.OPEN,
-                    renderedMessage,
-                    rule.mvelExpression(),
-                    snapshotJson,
-                    triggeredAt));
+        Runnable postCommit = () -> {
+            if (alertProperties.storage().influxdbAlertsEnabled()) {
+                influxAlertStorage.writeAlert(new AlertPointPayload(
+                        rule.id(),
+                        rule.name(),
+                        rule.channelName(),
+                        rule.assetName(),
+                        publishMode,
+                        rule.severity(),
+                        AlertStatus.OPEN,
+                        renderedMessage,
+                        rule.mvelExpression(),
+                        snapshotJson,
+                        triggeredAt));
+            }
+            forwardExternalAlert("ALERT_OPEN", rule, publishMode, renderedMessage, triggeredAt, late);
+        };
+        if (failOnError) {
+            runAfterCommit(postCommit);
+        } else {
+            postCommit.run();
         }
-
-        forwardExternalAlert("ALERT_OPEN", rule, publishMode, renderedMessage, triggeredAt);
 
         return savedAlertId;
     }
@@ -176,56 +219,92 @@ public class AlertStorageDispatcher {
             String publishMode,
             Map<String, Object> signalSnapshot,
             Instant resolvedAt) {
+        recordResolvedAlert(rule, publishMode, signalSnapshot, resolvedAt, false, false);
+    }
+
+    public void recordResolvedAlert(
+            AlertRule rule,
+            String publishMode,
+            Map<String, Object> signalSnapshot,
+            Instant resolvedAt,
+            boolean late,
+            boolean failOnError) {
         String snapshotJson = serializeSnapshot(signalSnapshot);
         String resolvedMessage = "Alert rule '" + rule.name() + "' auto-resolved on "
                 + rule.channelName() + "." + rule.assetName();
+        Boolean lateColumn = failOnError ? Boolean.valueOf(late) : (late ? Boolean.TRUE : null);
 
         if (alertProperties.storage().postgresAlertsEnabled()) {
-            try {
-                if (persistResolve(rule.id(), rule.channelName(), rule.assetName(), resolvedAt)) {
+            if (failOnError) {
+                if (persistResolve(rule.id(), rule.channelName(), rule.assetName(), resolvedAt, late, true)) {
                     postgresWrites.incrementAndGet();
                 }
-            } catch (Exception e) {
-                postgresFailures.incrementAndGet();
-                log.atError()
-                        .addKeyValue("event", "postgres_alert_resolve_failed")
-                        .addKeyValue("ruleId", rule.id())
-                        .addKeyValue("error", e.getMessage())
-                        .log("Failed to auto-resolve alert in PostgreSQL; spooling for retry");
-                spoolOperation(new PendingAlertOp(
-                        OP_RESOLVE, rule.id(), rule.name(), rule.channelName(), rule.assetName(),
-                        publishMode, rule.severity(), resolvedMessage, rule.mvelExpression(),
-                        snapshotJson, resolvedAt));
+            } else {
+                try {
+                    if (persistResolve(rule.id(), rule.channelName(), rule.assetName(), resolvedAt, late, false)) {
+                        postgresWrites.incrementAndGet();
+                    }
+                } catch (Exception e) {
+                    postgresFailures.incrementAndGet();
+                    log.atError()
+                            .addKeyValue("event", "postgres_alert_resolve_failed")
+                            .addKeyValue("ruleId", rule.id())
+                            .addKeyValue("error", e.getMessage())
+                            .log("Failed to auto-resolve alert in PostgreSQL; spooling for retry");
+                    spoolOperation(new PendingAlertOp(
+                            OP_RESOLVE, rule.id(), rule.name(), rule.channelName(), rule.assetName(),
+                            publishMode, rule.severity(), resolvedMessage, rule.mvelExpression(),
+                            snapshotJson, resolvedAt, lateColumn));
+                }
             }
         }
 
-        if (alertProperties.storage().influxdbAlertsEnabled()) {
-            influxAlertStorage.writeAlert(new AlertPointPayload(
-                    rule.id(),
-                    rule.name(),
-                    rule.channelName(),
-                    rule.assetName(),
-                    publishMode,
-                    rule.severity(),
-                    AlertStatus.RESOLVED,
-                    resolvedMessage,
-                    rule.mvelExpression(),
-                    snapshotJson,
-                    resolvedAt));
+        Runnable postCommit = () -> {
+            if (alertProperties.storage().influxdbAlertsEnabled()) {
+                influxAlertStorage.writeAlert(new AlertPointPayload(
+                        rule.id(),
+                        rule.name(),
+                        rule.channelName(),
+                        rule.assetName(),
+                        publishMode,
+                        rule.severity(),
+                        AlertStatus.RESOLVED,
+                        resolvedMessage,
+                        rule.mvelExpression(),
+                        snapshotJson,
+                        resolvedAt));
+            }
+            forwardExternalAlert("ALERT_RESOLVED", rule, publishMode, resolvedMessage, resolvedAt, late);
+        };
+        if (failOnError) {
+            runAfterCommit(postCommit);
+        } else {
+            postCommit.run();
         }
-
-        forwardExternalAlert("ALERT_RESOLVED", rule, publishMode, resolvedMessage, resolvedAt);
     }
 
     private void forwardExternalAlert(
-            String eventType, AlertRule rule, String publishMode, String message, Instant timestamp) {
+            String eventType, AlertRule rule, String publishMode, String message, Instant timestamp, boolean late) {
         if (externalMqttBridge == null || !externalMqttBridge.isEnabled()) {
             return;
         }
         try {
-            externalMqttBridge.publishAlertEvent(eventType, rule, publishMode, message, timestamp);
+            externalMqttBridge.publishAlertEvent(eventType, rule, publishMode, message, timestamp, late);
         } catch (Exception e) {
             log.warn("External MQTT alert enqueue failed (local alert unaffected): {}", e.getMessage());
+        }
+    }
+
+    private static void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
         }
     }
 
@@ -337,6 +416,7 @@ public class AlertStorageDispatcher {
             entity.setLastError(errorMessage);
             entity.setCreatedAt(Instant.now());
             entity.setNextRetryAt(Instant.now().plusSeconds(5));
+            entity.setLate(op.late());
             alertOutboxRepository.save(entity);
             return true;
         } catch (Exception ignored) {
@@ -346,21 +426,23 @@ public class AlertStorageDispatcher {
 
     private void applyPendingOp(PendingAlertOp op) {
         if (OP_RESOLVE.equals(op.operationType())) {
-            persistResolve(op.ruleId(), op.channelName(), op.assetName(), op.eventTimestamp());
+            persistResolve(op.ruleId(), op.channelName(), op.assetName(), op.eventTimestamp(),
+                    Boolean.TRUE.equals(op.late()), false);
         } else {
             persistTrigger(op.ruleId(), op.ruleName(), op.channelName(), op.assetName(),
                     op.publishMode(), op.severity(), op.message(), op.mvelExpression(),
-                    op.signalSnapshotJson(), op.eventTimestamp());
+                    op.signalSnapshotJson(), op.eventTimestamp(), op.late(), false);
         }
     }
 
     private void applyOutboxEntity(AlertOutboxEntity row) {
         if (OP_RESOLVE.equals(row.getOperationType())) {
-            persistResolve(row.getRuleId(), row.getChannelName(), row.getAssetName(), row.getEventTimestamp());
+            persistResolve(row.getRuleId(), row.getChannelName(), row.getAssetName(), row.getEventTimestamp(),
+                    Boolean.TRUE.equals(row.getLate()), false);
         } else {
             persistTrigger(row.getRuleId(), row.getRuleName(), row.getChannelName(), row.getAssetName(),
                     row.getPublishMode(), row.getSeverity(), row.getMessage(), row.getMvelExpression(),
-                    row.getSignalSnapshotJson(), row.getEventTimestamp());
+                    row.getSignalSnapshotJson(), row.getEventTimestamp(), row.getLate(), false);
         }
     }
 
@@ -374,7 +456,9 @@ public class AlertStorageDispatcher {
             String renderedMessage,
             String mvelExpression,
             String snapshotJson,
-            Instant triggeredAt) {
+            Instant triggeredAt,
+            Boolean late,
+            boolean flush) {
         AlertEventEntity entity = new AlertEventEntity();
         entity.setRuleId(ruleId);
         entity.setRuleName(ruleName);
@@ -387,10 +471,13 @@ public class AlertStorageDispatcher {
         entity.setMvelExpression(mvelExpression);
         entity.setSignalSnapshotJson(snapshotJson);
         entity.setTriggeredAt(triggeredAt);
-        return alertEventRepository.save(entity).getId();
+        entity.setLate(late);
+        AlertEventEntity saved = flush ? alertEventRepository.saveAndFlush(entity) : alertEventRepository.save(entity);
+        return saved.getId();
     }
 
-    private boolean persistResolve(Long ruleId, String channelName, String assetName, Instant resolvedAt) {
+    private boolean persistResolve(
+            Long ruleId, String channelName, String assetName, Instant resolvedAt, boolean late, boolean flush) {
         List<AlertEventEntity> activeAlerts = alertEventRepository
                 .findByRuleIdAndChannelNameAndAssetNameAndStatusInOrderByTriggeredAtDesc(
                         ruleId, channelName, assetName, ACTIVE_STATUSES);
@@ -400,8 +487,15 @@ public class AlertStorageDispatcher {
         for (AlertEventEntity alert : activeAlerts) {
             alert.setStatus(AlertStatus.RESOLVED);
             alert.setResolvedAt(resolvedAt);
+            if (late && !Boolean.TRUE.equals(alert.getLate())) {
+                alert.setLate(true);
+            }
         }
-        alertEventRepository.saveAll(activeAlerts);
+        if (flush) {
+            alertEventRepository.saveAllAndFlush(activeAlerts);
+        } else {
+            alertEventRepository.saveAll(activeAlerts);
+        }
         return true;
     }
 
@@ -551,6 +645,7 @@ public class AlertStorageDispatcher {
             row.put("message", alert.message());
             row.put("mvel_expression", alert.mvelExpression());
             row.put("resolved_at", alert.resolvedAt() != null ? alert.resolvedAt().toString() : "");
+            row.put("late", alert.late() != null ? alert.late() : false);
             return row;
         }).toList();
     }
@@ -613,7 +708,8 @@ public class AlertStorageDispatcher {
                 entity.getAcknowledgedAt(),
                 entity.getAcknowledgedBy(),
                 entity.getAcknowledgeNote(),
-                entity.getResolvedAt());
+                entity.getResolvedAt(),
+                entity.getLate());
     }
 
     private String serializeSnapshot(Map<String, Object> snapshot) {

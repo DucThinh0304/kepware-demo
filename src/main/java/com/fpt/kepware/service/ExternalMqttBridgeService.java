@@ -182,6 +182,16 @@ public class ExternalMqttBridgeService implements MqttCallbackExtended {
             String publishMode,
             String message,
             Instant timestamp) {
+        publishAlertEvent(eventType, rule, publishMode, message, timestamp, false);
+    }
+
+    public void publishAlertEvent(
+            String eventType,
+            AlertRule rule,
+            String publishMode,
+            String message,
+            Instant timestamp,
+            boolean late) {
         if (!props.enabled() || rule == null) {
             return;
         }
@@ -195,6 +205,7 @@ public class ExternalMqttBridgeService implements MqttCallbackExtended {
         body.put("publishMode", publishMode);
         body.put("message", message);
         body.put("timestamp", (timestamp != null ? timestamp : Instant.now()).toString());
+        body.put("late", late);
         enqueueOutbound(props.alertPublishTopic(), body);
     }
 

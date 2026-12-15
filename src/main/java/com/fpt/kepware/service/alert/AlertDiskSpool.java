@@ -40,8 +40,24 @@ public class AlertDiskSpool {
             String message,
             String mvelExpression,
             String signalSnapshotJson,
-            Instant eventTimestamp
+            Instant eventTimestamp,
+            Boolean late
     ) {
+        public PendingAlertOp(
+                String operationType,
+                Long ruleId,
+                String ruleName,
+                String channelName,
+                String assetName,
+                String publishMode,
+                AlertSeverity severity,
+                String message,
+                String mvelExpression,
+                String signalSnapshotJson,
+                Instant eventTimestamp) {
+            this(operationType, ruleId, ruleName, channelName, assetName, publishMode, severity,
+                    message, mvelExpression, signalSnapshotJson, eventTimestamp, null);
+        }
     }
 
     private final Path spoolFile;

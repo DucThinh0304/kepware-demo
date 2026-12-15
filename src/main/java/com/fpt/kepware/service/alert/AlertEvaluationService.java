@@ -1,5 +1,6 @@
 package com.fpt.kepware.service.alert;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -89,6 +90,7 @@ public class AlertEvaluationService {
     private final MvelRuleEngine mvelRuleEngine;
     private final AlertStorageDispatcher storageDispatcher;
     private final AlertEventRepository alertEventRepository;
+    private volatile Clock clock = Clock.systemUTC();
 
     private final ConcurrentHashMap<RuleAssetKey, ActiveAlertState> stateTracker = new ConcurrentHashMap<>();
 
@@ -111,28 +113,41 @@ public class AlertEvaluationService {
         this.alertEventRepository = alertEventRepository;
     }
 
+    public void setClock(Clock clock) {
+        this.clock = clock != null ? clock : Clock.systemUTC();
+    }
+
     /**
      * Hydrates active OPEN / ACKNOWLEDGED alert states from PostgreSQL on startup so restarts
      * do not immediately duplicate already-firing alerts.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void hydrateActiveStatesOnStartup() {
+        try {
+            rehydrateActiveStates();
+        } catch (Exception e) {
+            log.warn("Could not hydrate active alert states on startup: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Clears in-memory alert state and rehydrates active OPEN / ACKNOWLEDGED rows from PostgreSQL.
+     * Must be called after any transactional rollback in {@code TelemetryIngestor}.
+     */
+    public void rehydrateActiveStates() {
+        stateTracker.clear();
         if (!alertProperties.enabled() || !alertProperties.storage().postgresAlertsEnabled()) {
             return;
         }
-        try {
-            List<AlertEventEntity> active = alertEventRepository.findByStatusIn(
-                    List.of(AlertStatus.OPEN, AlertStatus.ACKNOWLEDGED));
-            for (AlertEventEntity alert : active) {
-                RuleAssetKey key = new RuleAssetKey(alert.getRuleId(), alert.getChannelName(), alert.getAssetName());
-                stateTracker.computeIfAbsent(key, k -> new ActiveAlertState())
-                        .hydrateFiring(alert.getTriggeredAt());
-            }
-            if (!active.isEmpty()) {
-                log.info("Hydrated {} active alert states from PostgreSQL", active.size());
-            }
-        } catch (Exception e) {
-            log.warn("Could not hydrate active alert states on startup: {}", e.getMessage());
+        List<AlertEventEntity> active = alertEventRepository.findByStatusIn(
+                List.of(AlertStatus.OPEN, AlertStatus.ACKNOWLEDGED));
+        for (AlertEventEntity alert : active) {
+            RuleAssetKey key = new RuleAssetKey(alert.getRuleId(), alert.getChannelName(), alert.getAssetName());
+            stateTracker.computeIfAbsent(key, k -> new ActiveAlertState())
+                    .hydrateFiring(alert.getTriggeredAt());
+        }
+        if (!active.isEmpty()) {
+            log.info("Hydrated {} active alert states from PostgreSQL", active.size());
         }
     }
 
@@ -173,6 +188,32 @@ public class AlertEvaluationService {
             Map<String, Object> previousSnapshot,
             long timestampMs,
             Set<String> badQualityTags) {
+        evaluateInternal(deviceKey, mode, currentSnapshot, previousSnapshot, timestampMs, badQualityTags, false);
+    }
+
+    /**
+     * Transactional evaluation used by {@code TelemetryIngestor}: tracks {@code late=true} when the
+     * reading timestamp is older than {@code alerts.late-threshold-seconds}, and propagates errors
+     * so the enclosing PostgreSQL transaction rolls back instead of silently dropping alerts.
+     */
+    public void evaluateStrict(
+            DeviceKey deviceKey,
+            PublishMode mode,
+            Map<String, Object> currentSnapshot,
+            Map<String, Object> previousSnapshot,
+            long timestampMs,
+            Set<String> badQualityTags) {
+        evaluateInternal(deviceKey, mode, currentSnapshot, previousSnapshot, timestampMs, badQualityTags, true);
+    }
+
+    private void evaluateInternal(
+            DeviceKey deviceKey,
+            PublishMode mode,
+            Map<String, Object> currentSnapshot,
+            Map<String, Object> previousSnapshot,
+            long timestampMs,
+            Set<String> badQualityTags,
+            boolean failOnError) {
         if (!alertProperties.enabled() || currentSnapshot == null || currentSnapshot.isEmpty()) {
             return;
         }
@@ -184,6 +225,8 @@ public class AlertEvaluationService {
         }
 
         Instant eventTime = Instant.ofEpochMilli(timestampMs);
+        long lagSeconds = Math.max(0L, Duration.between(eventTime, clock.instant()).getSeconds());
+        boolean late = failOnError && lagSeconds > alertProperties.lateThresholdSeconds();
         String publishModeName = mode != null ? mode.name() : "UNKNOWN";
         Map<String, Object> metadata = Map.of(
                 "channel", deviceKey.channel(),
@@ -195,7 +238,7 @@ public class AlertEvaluationService {
 
         for (AlertRule rule : rules) {
             evaluateSingleRule(rule, deviceKey, publishModeName, currentSnapshot, previousSnapshot, metadata, eventTime,
-                    !badQualityTags.isEmpty());
+                    !badQualityTags.isEmpty(), late, lagSeconds, failOnError);
         }
     }
 
@@ -207,7 +250,10 @@ public class AlertEvaluationService {
             Map<String, Object> previousSnapshot,
             Map<String, Object> metadata,
             Instant eventTime,
-            boolean hasBadQualityTags) {
+            boolean hasBadQualityTags,
+            boolean late,
+            long lagSeconds,
+            boolean failOnError) {
         try {
             rulesEvaluated.incrementAndGet();
             MvelRuleEngine.CompiledRule compiled = mvelRuleEngine.getOrCompile(rule.id(), rule.mvelExpression());
@@ -232,15 +278,10 @@ public class AlertEvaluationService {
                             deviceKey.device(),
                             currentSnapshot);
                     storageDispatcher.recordTriggeredAlert(
-                            rule, publishModeName, renderedMessage, currentSnapshot, eventTime);
+                            rule, publishModeName, renderedMessage, currentSnapshot, eventTime, late, failOnError);
                     alertsTriggered.incrementAndGet();
-                    log.atWarn()
-                            .addKeyValue("event", "alert_triggered")
-                            .addKeyValue("ruleId", rule.id())
-                            .addKeyValue("ruleName", rule.name())
-                            .addKeyValue("severity", rule.severity())
-                            .addKeyValue("asset", deviceKey.fullName())
-                            .log("Alert triggered: {}", renderedMessage);
+                    log.warn("ALERT_OPENED rule={} asset={} late={} lag_s={} message={}",
+                            rule.id(), deviceKey.fullName(), late, lagSeconds, renderedMessage);
                 }
             } else if (hasBadQualityTags) {
                 // shortcut: holds every rule of the device, not only rules reading the bad tag; narrow it if
@@ -248,14 +289,11 @@ public class AlertEvaluationService {
                 log.debug("Holding alert state for rule {} on {}: bad-quality tags present", rule.id(), deviceKey.fullName());
             } else if (rule.autoResolve()) {
                 if (state.markResolvedIfFiring()) {
-                    storageDispatcher.recordResolvedAlert(rule, publishModeName, currentSnapshot, eventTime);
+                    storageDispatcher.recordResolvedAlert(
+                            rule, publishModeName, currentSnapshot, eventTime, late, failOnError);
                     alertsResolved.incrementAndGet();
-                    log.atInfo()
-                            .addKeyValue("event", "alert_resolved")
-                            .addKeyValue("ruleId", rule.id())
-                            .addKeyValue("ruleName", rule.name())
-                            .addKeyValue("asset", deviceKey.fullName())
-                            .log("Alert auto-resolved");
+                    log.info("ALERT_CLOSED rule={} asset={} late={} lag_s={}",
+                            rule.id(), deviceKey.fullName(), late, lagSeconds);
                 }
             } else {
                 // If autoResolve is disabled, reset edge latch so future breaches can fire again
@@ -270,6 +308,11 @@ public class AlertEvaluationService {
                     .addKeyValue("asset", deviceKey.fullName())
                     .addKeyValue("error", e.getMessage())
                     .log("Failed to evaluate alert rule");
+            if (failOnError) {
+                throw (e instanceof RuntimeException re)
+                        ? re
+                        : new IllegalStateException("Alert evaluation failed for rule " + rule.id(), e);
+            }
         }
     }
 

@@ -13,10 +13,17 @@ public record AlertProperties(
         boolean enabled,
         boolean validateSignalsAgainstKepware,
         Rules rules,
-        Storage storage
+        Storage storage,
+        long lateThresholdSeconds
 ) {
+    public static final long DEFAULT_LATE_THRESHOLD_SECONDS = 60L;
+
     public AlertProperties(boolean enabled, boolean validateSignalsAgainstKepware, Storage storage) {
-        this(enabled, validateSignalsAgainstKepware, Rules.defaults(), storage);
+        this(enabled, validateSignalsAgainstKepware, Rules.defaults(), storage, DEFAULT_LATE_THRESHOLD_SECONDS);
+    }
+
+    public AlertProperties(boolean enabled, boolean validateSignalsAgainstKepware, Rules rules, Storage storage) {
+        this(enabled, validateSignalsAgainstKepware, rules, storage, DEFAULT_LATE_THRESHOLD_SECONDS);
     }
 
     @ConstructorBinding
@@ -26,6 +33,9 @@ public record AlertProperties(
         }
         if (storage == null) {
             storage = new Storage(true, true, "asset_alerts");
+        }
+        if (lateThresholdSeconds <= 0) {
+            lateThresholdSeconds = DEFAULT_LATE_THRESHOLD_SECONDS;
         }
     }
 
@@ -84,6 +94,7 @@ public record AlertProperties(
     }
 
     public static AlertProperties defaults() {
-        return new AlertProperties(true, false, Rules.defaults(), new Storage(true, true, "asset_alerts"));
+        return new AlertProperties(true, false, Rules.defaults(), new Storage(true, true, "asset_alerts"),
+                DEFAULT_LATE_THRESHOLD_SECONDS);
     }
 }

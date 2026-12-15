@@ -1,5 +1,6 @@
 package com.fpt.kepware.repository;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 
@@ -16,4 +17,7 @@ public interface AlertEventRepository
             Long ruleId, String channelName, String assetName, Collection<AlertStatus> statuses);
 
     List<AlertEventEntity> findByStatusIn(Collection<AlertStatus> statuses);
+
+    boolean existsByRuleIdAndChannelNameAndAssetNameAndTriggeredAt(
+            Long ruleId, String channelName, String assetName, Instant triggeredAt);
 }

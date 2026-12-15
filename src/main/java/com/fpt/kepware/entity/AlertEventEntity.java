@@ -86,6 +86,9 @@ public class AlertEventEntity {
     @Column(name = "resolved_at")
     private Instant resolvedAt;
 
+    @Column(name = "late")
+    private Boolean late;
+
     public Long getId() {
         return id;
     }
@@ -212,5 +215,13 @@ public class AlertEventEntity {
 
     public void setResolvedAt(Instant resolvedAt) {
         this.resolvedAt = resolvedAt;
+    }
+
+    public Boolean getLate() {
+        return late;
+    }
+
+    public void setLate(Boolean late) {
+        this.late = late;
     }
 }

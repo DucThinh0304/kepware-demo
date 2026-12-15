@@ -19,6 +19,7 @@ public record AlertEventResponse(
         Instant acknowledgedAt,
         String acknowledgedBy,
         String acknowledgeNote,
-        Instant resolvedAt
+        Instant resolvedAt,
+        Boolean late
 ) {
 }
