@@ -12,6 +12,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -97,7 +98,7 @@ public class TelemetryIngestor {
             @Nullable Double numValue,
             @Nullable String strValue,
             @Nullable Integer quality,
-            Timestamp itemTs,
+            LocalDateTime itemTs,
             @Nullable Timestamp insertedAt
     ) {
     }
@@ -349,7 +350,7 @@ public class TelemetryIngestor {
                 rs.getObject("num_value") != null ? ((Number) rs.getObject("num_value")).doubleValue() : null,
                 rs.getString("str_value"),
                 rs.getObject("quality") != null ? ((Number) rs.getObject("quality")).intValue() : null,
-                rs.getTimestamp("item_ts"),
+                rs.getObject("item_ts", LocalDateTime.class),
                 rs.getTimestamp("inserted_at")));
 
         if (claimed.isEmpty()) {
@@ -374,7 +375,7 @@ public class TelemetryIngestor {
                 continue;
             }
 
-            long timestampMs = row.itemTs().toLocalDateTime().atZone(itemTsZone).toInstant().toEpochMilli();
+            long timestampMs = row.itemTs().atZone(itemTsZone).toInstant().toEpochMilli();
             boolean goodQuality = row.quality() == null || (row.quality() & 0xC0) == 0xC0;
             Object value = goodQuality ? resolveValue(row.numValue(), row.strValue()) : null;
             if (goodQuality && value == null) {
@@ -606,7 +607,7 @@ public class TelemetryIngestor {
                 row.numValue(),
                 row.strValue(),
                 row.quality(),
-                row.itemTs() != null ? row.itemTs().toInstant().toString() : null,
+                row.itemTs() != null ? row.itemTs().toString() : null,
                 reason);
     }
 
