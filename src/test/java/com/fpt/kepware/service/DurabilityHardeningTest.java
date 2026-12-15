@@ -63,7 +63,7 @@ class DurabilityHardeningTest {
     void parserSupportsThingWorxAndKepwareFormatsWithBackwardCompatibility() {
         KepwarePayloadParser parser = new KepwarePayloadParser(mapper);
 
-        // 1. ThingWorx/Relay 'properties' object with ISO-8601 timestamp + replay flag
+        // 1. ThingWorx 'properties' object with ISO-8601 timestamp + replay flag
         String twxProperties = """
                 {
                   "thingName": "SN-PUMP-01.Cooling_Pump",
@@ -85,7 +85,7 @@ class DurabilityHardeningTest {
                         org.assertj.core.groups.Tuple.tuple("temperature", 72.5),
                         org.assertj.core.groups.Tuple.tuple("pressure", 41.0));
 
-        // 2. ThingWorx/Relay 'tags' object with channel+device fields
+        // 2. ThingWorx 'tags' object with channel+device fields
         String twxTags = """
                 {
                   "channel": "SN-CNC-02",

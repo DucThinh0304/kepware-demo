@@ -10,7 +10,6 @@ import com.fpt.kepware.service.GapDetectionBackfillService;
 import com.fpt.kepware.service.InfluxDbTelemetryService;
 import com.fpt.kepware.service.MqttSubscriberService;
 import com.fpt.kepware.service.TelemetryProcessingService;
-import com.fpt.kepware.service.UpstreamRelayClient;
 import com.fpt.kepware.service.alert.AlertEvaluationService;
 import com.fpt.kepware.service.alert.AlertStorageDispatcher;
 import com.fpt.kepware.service.alert.InfluxDbAlertStorageService;
@@ -23,8 +22,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Unified durability health, gap-check backfill, upstream relay status, and external bridge
- * monitoring endpoints.
+ * Unified durability health, gap-check detection, and external bridge monitoring endpoints.
  */
 @RestController
 @RequestMapping("/api/durability")
@@ -39,7 +37,6 @@ public class DurabilityController {
     private final InfluxDbAlertStorageService influxAlertStorage;
     private final AlertEvaluationService alertEvaluation;
     private final GapDetectionBackfillService gapDetection;
-    private final UpstreamRelayClient upstreamRelayClient;
 
     public DurabilityController(
             MqttProperties mqttProperties,
@@ -50,8 +47,7 @@ public class DurabilityController {
             AlertStorageDispatcher alertDispatcher,
             InfluxDbAlertStorageService influxAlertStorage,
             AlertEvaluationService alertEvaluation,
-            GapDetectionBackfillService gapDetection,
-            UpstreamRelayClient upstreamRelayClient) {
+            GapDetectionBackfillService gapDetection) {
         this.mqttProperties = mqttProperties;
         this.mqttSubscriber = mqttSubscriber;
         this.externalMqttBridge = externalMqttBridge;
@@ -61,7 +57,6 @@ public class DurabilityController {
         this.influxAlertStorage = influxAlertStorage;
         this.alertEvaluation = alertEvaluation;
         this.gapDetection = gapDetection;
-        this.upstreamRelayClient = upstreamRelayClient;
     }
 
     @GetMapping("/health")
@@ -111,15 +106,13 @@ public class DurabilityController {
         result.put("telemetry", telemetry);
         result.put("alerts", alerts);
         result.put("gapDetection", gapDetection.getMetrics());
-        result.put("upstreamRelay", upstreamRelayClient.fetchHealth());
         return result;
     }
 
     @PostMapping("/gap-check")
     public Map<String, Object> runGapCheck(
-            @RequestParam(defaultValue = "15") int lookbackMinutes,
-            @RequestParam(defaultValue = "true") boolean backfill) {
-        return gapDetection.runGapCheckAndBackfill(lookbackMinutes, backfill);
+            @RequestParam(defaultValue = "15") int lookbackMinutes) {
+        return gapDetection.runGapCheck(lookbackMinutes);
     }
 
     @PostMapping("/external/publish-test")

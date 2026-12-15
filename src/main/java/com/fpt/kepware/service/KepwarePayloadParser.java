@@ -19,7 +19,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Parses Kepware IoT Gateway standard (narrow) MQTT JSON payloads as well as
- * ThingWorx / Relay MQTT JSON payloads (values-by-name or properties/tags object),
+ * ThingWorx MQTT JSON payloads (values-by-name or properties/tags object),
  * preserving full backward compatibility.
  */
 @Component
@@ -74,7 +74,7 @@ public class KepwarePayloadParser {
         if (mapNode != null && mapNode.isObject()) {
             DeviceKey rootDevice = resolveRootDeviceKey(root);
             if (rootDevice == null) {
-                log.warn("ThingWorx/Relay MQTT payload has 'properties'/'tags' but no channel+device or thingName: {}", rawJson);
+                log.warn("ThingWorx MQTT payload has 'properties'/'tags' but no channel+device or thingName: {}", rawJson);
                 return new ParsedPayload(batchTimestamp, byDevice, replayed);
             }
             parseObjectProperties(mapNode, rootDevice, batchTimestamp, byDevice);

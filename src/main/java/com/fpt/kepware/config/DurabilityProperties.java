@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
- * Configuration for scheduled InfluxDB gap detection and automated backfill from relay history.
+ * Configuration for scheduled InfluxDB gap detection.
  */
 @ConfigurationProperties(prefix = "durability")
 public record DurabilityProperties(
@@ -25,8 +25,7 @@ public record DurabilityProperties(
             boolean enabled,
             long intervalMs,
             int lookbackMinutes,
-            long maxAllowedGapSeconds,
-            boolean autoBackfill
+            long maxAllowedGapSeconds
     ) {
         @ConstructorBinding
         public GapCheck {
@@ -42,7 +41,7 @@ public record DurabilityProperties(
         }
 
         public static GapCheck defaults() {
-            return new GapCheck(false, 60_000L, 15, 3L, true);
+            return new GapCheck(false, 60_000L, 15, 3L);
         }
     }
 }

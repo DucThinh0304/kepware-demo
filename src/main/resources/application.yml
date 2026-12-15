@@ -54,19 +54,12 @@ mqtt:
     reconnect-delay-ms: 5000
     flush-interval-ms: 1000
 
-upstream-relay:
-  enabled: "${UPSTREAM_RELAY_ENABLED:false}"
-  base-url: "${UPSTREAM_RELAY_URL:http://127.0.0.1:8081}"
-  sync-onboarding: true
-  disable-iot-gateway-mqtt: true
-
 durability:
   gap-check:
     enabled: false
     interval-ms: 60000
     lookback-minutes: 15
     max-allowed-gap-seconds: 3
-    auto-backfill: true
 
 influxdb:
   enabled: true
