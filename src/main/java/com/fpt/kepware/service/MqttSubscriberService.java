@@ -28,6 +28,7 @@ import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.eclipse.paho.client.mqttv3.MqttTopic;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -49,6 +50,7 @@ public class MqttSubscriberService implements MqttCallbackExtended {
 
     private final MqttProperties props;
     private final TelemetryProcessingService processor;
+    private final @Nullable PipelineHealthMonitor healthMonitor;
     private final Map<String, RegisteredSubscription> subscriptions =
             Collections.synchronizedMap(new LinkedHashMap<>());
 
@@ -62,13 +64,20 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     private volatile IMqttClient client;
     private volatile boolean shuttingDown;
 
-    @Autowired
     public MqttSubscriberService(MqttProperties props, TelemetryProcessingService processor) {
-        this(props, processor, null, null);
+        this(props, processor, null, null, null);
+    }
+
+    @Autowired
+    public MqttSubscriberService(
+            MqttProperties props,
+            TelemetryProcessingService processor,
+            @Nullable PipelineHealthMonitor healthMonitor) {
+        this(props, processor, null, null, healthMonitor);
     }
 
     MqttSubscriberService(MqttProperties props, TelemetryProcessingService processor, IMqttClient client) {
-        this(props, processor, client, Runnable::run);
+        this(props, processor, client, Runnable::run, null);
     }
 
     MqttSubscriberService(
@@ -76,8 +85,18 @@ public class MqttSubscriberService implements MqttCallbackExtended {
             TelemetryProcessingService processor,
             IMqttClient client,
             Executor subscribeExecutor) {
+        this(props, processor, client, subscribeExecutor, null);
+    }
+
+    MqttSubscriberService(
+            MqttProperties props,
+            TelemetryProcessingService processor,
+            IMqttClient client,
+            Executor subscribeExecutor,
+            @Nullable PipelineHealthMonitor healthMonitor) {
         this.props = props;
         this.processor = processor;
+        this.healthMonitor = healthMonitor;
         this.client = client;
         this.subscribeExecutor = subscribeExecutor != null ? subscribeExecutor : this.connector;
         for (TopicSubscription sub : props.subscriptions()) {
@@ -131,6 +150,9 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     @Override
     public void connectComplete(boolean reconnect, String serverURI) {
         log.info("MQTT {} to {}", reconnect ? "reconnected" : "connected", serverURI);
+        if (healthMonitor != null) {
+            healthMonitor.onMqttConnected();
+        }
         if (!shuttingDown) {
             // Offload subscribe() from Paho's CommsCallback thread so queued persistent-session
             // PUBLISH packets can drain without deadlocking CommsReceiver -> CommsCallback.
@@ -243,6 +265,9 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     @Override
     public void connectionLost(Throwable cause) {
         log.warn("MQTT connection lost: {}", cause == null ? "unknown" : cause.getMessage());
+        if (healthMonitor != null) {
+            healthMonitor.onMqttDisconnected("MQTT_CONNECTION_LOST");
+        }
     }
 
     @Override

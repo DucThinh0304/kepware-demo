@@ -9,11 +9,14 @@ import com.fpt.kepware.service.ExternalMqttBridgeService;
 import com.fpt.kepware.service.GapDetectionBackfillService;
 import com.fpt.kepware.service.InfluxDbTelemetryService;
 import com.fpt.kepware.service.MqttSubscriberService;
+import com.fpt.kepware.service.PipelineHealthMonitor;
 import com.fpt.kepware.service.TelemetryProcessingService;
 import com.fpt.kepware.service.alert.AlertEvaluationService;
 import com.fpt.kepware.service.alert.AlertStorageDispatcher;
 import com.fpt.kepware.service.alert.InfluxDbAlertStorageService;
 
+import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -37,6 +40,7 @@ public class DurabilityController {
     private final InfluxDbAlertStorageService influxAlertStorage;
     private final AlertEvaluationService alertEvaluation;
     private final GapDetectionBackfillService gapDetection;
+    private final @Nullable PipelineHealthMonitor pipelineHealthMonitor;
 
     public DurabilityController(
             MqttProperties mqttProperties,
@@ -48,6 +52,22 @@ public class DurabilityController {
             InfluxDbAlertStorageService influxAlertStorage,
             AlertEvaluationService alertEvaluation,
             GapDetectionBackfillService gapDetection) {
+        this(mqttProperties, mqttSubscriber, externalMqttBridge, telemetryProcessor,
+                influxDbTelemetry, alertDispatcher, influxAlertStorage, alertEvaluation, gapDetection, null);
+    }
+
+    @Autowired
+    public DurabilityController(
+            MqttProperties mqttProperties,
+            MqttSubscriberService mqttSubscriber,
+            ExternalMqttBridgeService externalMqttBridge,
+            TelemetryProcessingService telemetryProcessor,
+            InfluxDbTelemetryService influxDbTelemetry,
+            AlertStorageDispatcher alertDispatcher,
+            InfluxDbAlertStorageService influxAlertStorage,
+            AlertEvaluationService alertEvaluation,
+            GapDetectionBackfillService gapDetection,
+            @Nullable PipelineHealthMonitor pipelineHealthMonitor) {
         this.mqttProperties = mqttProperties;
         this.mqttSubscriber = mqttSubscriber;
         this.externalMqttBridge = externalMqttBridge;
@@ -57,6 +77,7 @@ public class DurabilityController {
         this.influxAlertStorage = influxAlertStorage;
         this.alertEvaluation = alertEvaluation;
         this.gapDetection = gapDetection;
+        this.pipelineHealthMonitor = pipelineHealthMonitor;
     }
 
     @GetMapping("/health")
@@ -106,6 +127,9 @@ public class DurabilityController {
         result.put("telemetry", telemetry);
         result.put("alerts", alerts);
         result.put("gapDetection", gapDetection.getMetrics());
+        if (pipelineHealthMonitor != null) {
+            result.put("pipeline", pipelineHealthMonitor.getStatus());
+        }
         return result;
     }
 

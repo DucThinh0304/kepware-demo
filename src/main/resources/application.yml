@@ -124,6 +124,21 @@ onboarding:
   on-change-mqtt-agent-name: "AutoMqttOnChange"
   on-change-topic: "kepware/onchange"
 
+datalogger:
+  enabled: "${DATALOGGER_INGEST_ENABLED:true}"
+  poll-interval-ms: 1000
+  influx-table: "${DATALOGGER_INFLUX_TABLE:device_telemetry_v2}"
+  item-ts-zone: "${DATALOGGER_ITEM_TS_ZONE:UTC}"
+  unknown-item-dead-letter-file: "${DATALOGGER_UNKNOWN_ITEM_DLQ:./dead-letter/unknown-items.jsonl}"
+  initial-backoff-ms: 500
+  max-backoff-ms: 30000
+  evaluate-alerts: true
+  health-status-interval-ms: 10000
+  landing-lag-warn-seconds: 15
+
+demo:
+  crash-point: "${DEMO_CRASH_POINT:}"
+
 logging:
   pattern:
     console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p [%X{correlationId:--}] %logger{36} : %m %kvp%n"

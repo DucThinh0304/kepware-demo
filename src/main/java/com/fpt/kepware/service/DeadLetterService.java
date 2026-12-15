@@ -11,11 +11,14 @@ import java.util.List;
 import java.util.Map;
 
 import com.fpt.kepware.config.AlertProperties;
+import com.fpt.kepware.config.DataLoggerProperties;
 import com.fpt.kepware.config.InfluxDbProperties;
 import com.fpt.kepware.config.TelemetryProperties;
 import com.fpt.kepware.service.alert.AlertStorageDispatcher;
 import com.influxdb.v3.client.InfluxDBClient;
 
+import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -29,6 +32,7 @@ public class DeadLetterService {
     private final Path alertsLpPath;
     private final Path rawMqttLogPath;
     private final Path alertsDiskSpoolPath;
+    private final Path unknownItemsPath;
     private final InfluxDbTelemetryService influxDbTelemetryService;
     private final AlertStorageDispatcher alertStorageDispatcher;
 
@@ -38,6 +42,18 @@ public class DeadLetterService {
             AlertProperties alertProperties,
             InfluxDbTelemetryService influxDbTelemetryService,
             AlertStorageDispatcher alertStorageDispatcher) {
+        this(influxDbProperties, telemetryProperties, alertProperties, null,
+                influxDbTelemetryService, alertStorageDispatcher);
+    }
+
+    @Autowired
+    public DeadLetterService(
+            InfluxDbProperties influxDbProperties,
+            TelemetryProperties telemetryProperties,
+            AlertProperties alertProperties,
+            @Nullable DataLoggerProperties dataLoggerProperties,
+            InfluxDbTelemetryService influxDbTelemetryService,
+            AlertStorageDispatcher alertStorageDispatcher) {
         String lp = influxDbProperties.deadLetterFile();
         this.telemetryLpPath = Path.of(lp != null && !lp.isBlank()
                 ? lp
@@ -45,6 +61,9 @@ public class DeadLetterService {
         this.alertsLpPath = Path.of(alertProperties.storage().influxDeadLetterFile());
         this.rawMqttLogPath = Path.of(telemetryProperties.resolvedRawDeadLetterFile());
         this.alertsDiskSpoolPath = Path.of(alertProperties.storage().postgresOutboxFile());
+        this.unknownItemsPath = Path.of(dataLoggerProperties != null
+                ? dataLoggerProperties.unknownItemDeadLetterFile()
+                : DataLoggerProperties.DEFAULT_UNKNOWN_ITEM_DLQ);
         this.influxDbTelemetryService = influxDbTelemetryService;
         this.alertStorageDispatcher = alertStorageDispatcher;
     }
@@ -56,6 +75,7 @@ public class DeadLetterService {
         status.put("alertsLp", inspectFile(alertsLpPath, safeLimit));
         status.put("rawMqttLog", inspectFile(rawMqttLogPath, safeLimit));
         status.put("alertsDiskSpool", inspectFile(alertsDiskSpoolPath, safeLimit));
+        status.put("unknownItemsJsonl", inspectFile(unknownItemsPath, safeLimit));
         status.put("alertOutboxPending", alertStorageDispatcher.getOutboxPendingCount());
         return status;
     }
