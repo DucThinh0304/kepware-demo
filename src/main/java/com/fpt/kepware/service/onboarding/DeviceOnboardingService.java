@@ -50,6 +50,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -80,6 +81,7 @@ public class DeviceOnboardingService {
     private final DeviceRegistryCache registryCache;
     private final InfluxDbTelemetryService influxDbTelemetryService;
     private final @Nullable DeviceSnapshotCache snapshotCache;
+    private final @Nullable DeviceSnapshotCache ingestorSnapshotCache;
 
     public DeviceOnboardingService(
             OnboardingProperties props,
@@ -93,7 +95,23 @@ public class DeviceOnboardingService {
             DeviceRegistryCache registryCache,
             InfluxDbTelemetryService influxDbTelemetryService) {
         this(props, csvParser, templateCatalog, channelService, deviceService, signalService,
-                iotGatewayService, repository, registryCache, influxDbTelemetryService, null);
+                iotGatewayService, repository, registryCache, influxDbTelemetryService, null, null);
+    }
+
+    public DeviceOnboardingService(
+            OnboardingProperties props,
+            OnboardingCsvParser csvParser,
+            DeviceTemplateCatalog templateCatalog,
+            ChannelService channelService,
+            DeviceService deviceService,
+            SignalService signalService,
+            IotGatewayService iotGatewayService,
+            OnboardedDeviceRepository repository,
+            DeviceRegistryCache registryCache,
+            InfluxDbTelemetryService influxDbTelemetryService,
+            @Nullable DeviceSnapshotCache snapshotCache) {
+        this(props, csvParser, templateCatalog, channelService, deviceService, signalService,
+                iotGatewayService, repository, registryCache, influxDbTelemetryService, snapshotCache, null);
     }
 
     @Autowired
@@ -108,7 +126,8 @@ public class DeviceOnboardingService {
             OnboardedDeviceRepository repository,
             DeviceRegistryCache registryCache,
             InfluxDbTelemetryService influxDbTelemetryService,
-            @Nullable DeviceSnapshotCache snapshotCache) {
+            @Nullable DeviceSnapshotCache snapshotCache,
+            @Qualifier("ingestorSnapshotCache") @Nullable DeviceSnapshotCache ingestorSnapshotCache) {
         this.props = props;
         this.csvParser = csvParser;
         this.templateCatalog = templateCatalog;
@@ -120,6 +139,7 @@ public class DeviceOnboardingService {
         this.registryCache = registryCache;
         this.influxDbTelemetryService = influxDbTelemetryService;
         this.snapshotCache = snapshotCache;
+        this.ingestorSnapshotCache = ingestorSnapshotCache;
     }
 
     /**
@@ -260,6 +280,9 @@ public class DeviceOnboardingService {
         registryCache.unregister(key);
         if (snapshotCache != null) {
             snapshotCache.remove(key);
+        }
+        if (ingestorSnapshotCache != null) {
+            ingestorSnapshotCache.remove(key);
         }
 
         log.atInfo()

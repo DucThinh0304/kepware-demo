@@ -113,6 +113,15 @@ public class InfluxDbTelemetryService {
             DeviceKey deviceKey, Map<String, Object> fields, long timestampMs, @Nullable RegisteredDeviceMeta meta) {
     }
 
+    /** One device row for synchronous transactional ingest into an explicit InfluxDB table. */
+    public record IngestRow(
+            DeviceKey deviceKey,
+            PublishMode mode,
+            Map<String, Object> fields,
+            long timestampMs,
+            @Nullable RegisteredDeviceMeta meta) {
+    }
+
     private record PendingRow(Point point, PublishMode mode) {
     }
 
@@ -141,6 +150,34 @@ public class InfluxDbTelemetryService {
     }
 
     /**
+     * Synchronous transactional write used by {@link TelemetryIngestor}. Writes directly to {@code targetTable}
+     * without queueing: retryable errors propagate so the caller rolls back and retries, while non-retryable
+     * 4xx data errors are saved to the dead-letter file.
+     */
+    public void writeSnapshotsSync(String targetTable, List<IngestRow> rows) {
+        String safeTable = requireSafeIdentifier(targetTable, "table");
+        if (client == null || rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<Point> points = rows.stream()
+                .map(r -> buildPoint(safeTable, r.deviceKey(), r.mode(), r.fields(), r.timestampMs(), r.meta()))
+                .toList();
+        try {
+            client.writePoints(points);
+            long cycle = rows.stream().filter(r -> r.mode() == PublishMode.CYCLE).count();
+            cycleWrites.addAndGet(cycle);
+            onChangeWrites.addAndGet(rows.size() - cycle);
+            log.debug("InfluxDB 3 sync write OK: table={}, rows={}", safeTable, rows.size());
+        } catch (RuntimeException e) {
+            failedWrites.addAndGet(rows.size());
+            if (!isRejectedData(e)) {
+                throw e;
+            }
+            deadLetterPoints(points, e);
+        }
+    }
+
+    /**
      * Batch sink. Throwing means "not stored": {@link BatchWriter} retries the same batch with backoff and
      * no message is acknowledged. Rows InfluxDB rejects as invalid go to the dead-letter file instead,
      * because retrying them can never succeed.
@@ -160,7 +197,7 @@ public class InfluxDbTelemetryService {
                     throw e;
                 }
                 // Partial write: InfluxDB kept the valid rows; re-writing them on replay is an idempotent overwrite.
-                deadLetter(rows, e);
+                deadLetterPoints(rows.stream().map(PendingRow::point).toList(), e);
             }
         }
         for (PendingMessage message : messages) {
@@ -182,8 +219,8 @@ public class InfluxDbTelemetryService {
         return false;
     }
 
-    private synchronized void deadLetter(List<PendingRow> rows, Exception cause) {
-        List<String> lines = rows.stream().map(r -> r.point().toLineProtocol()).toList();
+    private synchronized void deadLetterPoints(List<Point> points, Exception cause) {
+        List<String> lines = points.stream().map(Point::toLineProtocol).toList();
         try {
             Path parent = deadLetterFile.toAbsolutePath().getParent();
             if (parent != null) {
@@ -195,13 +232,13 @@ public class InfluxDbTelemetryService {
             // Not stored anywhere yet: throw so the batch is retried and nothing is acknowledged.
             throw new UncheckedIOException("Cannot write dead-letter file " + deadLetterFile, io);
         }
-        deadLetteredWrites.addAndGet(rows.size());
+        deadLetteredWrites.addAndGet(points.size());
         log.error("InfluxDB 3 rejected {} row(s) as invalid; saved to dead-letter file {} for review/replay: {}",
-                rows.size(), deadLetterFile.toAbsolutePath(), cause.getMessage());
+                points.size(), deadLetterFile.toAbsolutePath(), cause.getMessage());
     }
 
     Point buildPoint(DeviceKey deviceKey, PublishMode mode, Map<String, Object> tagValues, long timestampMs) {
-        return buildPoint(deviceKey, mode, tagValues, timestampMs, null);
+        return buildPoint(props.table(), deviceKey, mode, tagValues, timestampMs, null);
     }
 
     Point buildPoint(
@@ -210,7 +247,17 @@ public class InfluxDbTelemetryService {
             Map<String, Object> tagValues,
             long timestampMs,
             @Nullable RegisteredDeviceMeta deviceMeta) {
-        Point point = Point.measurement(props.table())
+        return buildPoint(props.table(), deviceKey, mode, tagValues, timestampMs, deviceMeta);
+    }
+
+    Point buildPoint(
+            String table,
+            DeviceKey deviceKey,
+            PublishMode mode,
+            Map<String, Object> tagValues,
+            long timestampMs,
+            @Nullable RegisteredDeviceMeta deviceMeta) {
+        Point point = Point.measurement(table)
                 .setTag("channel", deviceKey.channel())
                 .setTag("device", deviceKey.device())
                 .setTag("publish_mode", mode.name())
@@ -266,6 +313,14 @@ public class InfluxDbTelemetryService {
         return executeSqlQuery(sql);
     }
 
+    public List<Map<String, Object>> queryRecentForTable(
+            String targetTable, String channel, String device, String range, int limit) {
+        int effectiveLimit = Math.max(1, Math.min(limit, MAX_RECENT_LIMIT));
+        String safeTable = requireSafeIdentifier(targetTable, "table");
+        String sql = buildQuerySql(safeTable, channel, device, null, null, null, range, null, null, effectiveLimit, true);
+        return executeSqlQuery(sql, safeTable);
+    }
+
     /**
      * Queries rows in chronological order (oldest first) for CSV export.
      */
@@ -313,6 +368,21 @@ public class InfluxDbTelemetryService {
             int limit,
             boolean descending) {
         String table = requireSafeIdentifier(props.table(), "table");
+        return buildQuerySql(table, channel, device, serialNumber, deviceType, mode, range, start, stop, limit, descending);
+    }
+
+    String buildQuerySql(
+            String table,
+            String channel,
+            String device,
+            String serialNumber,
+            String deviceType,
+            PublishMode mode,
+            String range,
+            Instant start,
+            Instant stop,
+            int limit,
+            boolean descending) {
         List<String> predicates = new ArrayList<>();
 
         if (start != null) {
@@ -365,14 +435,18 @@ public class InfluxDbTelemetryService {
     }
 
     private List<Map<String, Object>> executeSqlQuery(String sql) {
+        return executeSqlQuery(sql, props.table());
+    }
+
+    private List<Map<String, Object>> executeSqlQuery(String sql, String tableName) {
         if (client == null) {
             throw new IllegalStateException("InfluxDB 3 is disabled");
         }
         try (Stream<Map<String, Object>> stream = client.queryRows(sql)) {
             return stream.map(InfluxDbTelemetryService::normalizeRow).toList();
         } catch (Exception e) {
-            if (isMissingTableError(e, props.table())) {
-                log.info("InfluxDB 3 table '{}' does not exist yet; returning empty result", props.table());
+            if (isMissingTableError(e, tableName)) {
+                log.info("InfluxDB 3 table '{}' does not exist yet; returning empty result", tableName);
                 return List.of();
             }
             throw e;

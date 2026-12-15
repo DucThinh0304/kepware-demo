@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.fpt.kepware.dto.PublishMode;
 import com.fpt.kepware.entity.OnboardedDeviceEntity;
 import com.fpt.kepware.entity.OnboardedMonitorEntity;
 import com.fpt.kepware.repository.OnboardedDeviceRepository;
@@ -34,8 +35,16 @@ public class DeviceRegistryCache {
             String serialNumber,
             String deviceType,
             String deviceName,
-            int expectedTagCount
+            int expectedTagCount,
+            PublishMode publishMode
     ) {
+        public RegisteredDeviceMeta(
+                String serialNumber,
+                String deviceType,
+                String deviceName,
+                int expectedTagCount) {
+            this(serialNumber, deviceType, deviceName, expectedTagCount, PublishMode.ON_CHANGE);
+        }
     }
 
     private final OnboardedDeviceRepository repository;
@@ -73,7 +82,8 @@ public class DeviceRegistryCache {
                         entity.getSerialNumber(),
                         entity.getDeviceType(),
                         entity.getDeviceName(),
-                        Math.max(1, enabledMonitors)));
+                        Math.max(1, enabledMonitors),
+                        entity.getPublishMode() != null ? entity.getPublishMode() : PublishMode.ON_CHANGE));
     }
 
     public void register(DeviceKey key, RegisteredDeviceMeta meta) {

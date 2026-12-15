@@ -17,6 +17,7 @@ import com.fpt.kepware.dto.DeviceSnapshotResponse;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 import com.fpt.kepware.service.KepwarePayloadParser.TagReading;
 
+import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
 /**
@@ -28,6 +29,7 @@ import org.springframework.stereotype.Component;
  * prevent older replayed messages from overwriting newer live values.
  */
 @Component
+@Primary
 public class DeviceSnapshotCache {
 
     private static final class DeviceState {
@@ -35,6 +37,15 @@ public class DeviceSnapshotCache {
         private final Map<String, Long> tagTimestamps = new HashMap<>();
         private final Set<String> badQualityTags = new TreeSet<>();
         private Instant lastUpdatedAt;
+
+        synchronized DeviceState copyState() {
+            DeviceState copy = new DeviceState();
+            copy.tags.putAll(this.tags);
+            copy.tagTimestamps.putAll(this.tagTimestamps);
+            copy.badQualityTags.addAll(this.badQualityTags);
+            copy.lastUpdatedAt = this.lastUpdatedAt;
+            return copy;
+        }
 
         synchronized MergeResult mergeAndCopyWithPrevious(List<TagReading> readings, Instant updatedAt) {
             Map<String, Object> previous = Collections.unmodifiableMap(new LinkedHashMap<>(tags));
@@ -106,6 +117,31 @@ public class DeviceSnapshotCache {
     }
 
     private final ConcurrentHashMap<DeviceKey, DeviceState> states = new ConcurrentHashMap<>();
+
+    /**
+     * Transactional staging handle so a rolled-back ingest batch does not mutate the cache.
+     * Call {@link #commit()} only after the enclosing database transaction commits.
+     */
+    public final class Stage {
+        private final Map<DeviceKey, DeviceState> staged = new LinkedHashMap<>();
+
+        public MergeResult mergeAndGetTransition(DeviceKey key, List<TagReading> readings, long timestampMs) {
+            DeviceState state = staged.computeIfAbsent(key, k -> {
+                DeviceState existing = states.get(k);
+                return existing != null ? existing.copyState() : new DeviceState();
+            });
+            return state.mergeAndCopyWithPrevious(readings, Instant.ofEpochMilli(timestampMs));
+        }
+
+        public void commit() {
+            staged.forEach(states::put);
+            staged.clear();
+        }
+    }
+
+    public Stage beginStage() {
+        return new Stage();
+    }
 
     public Map<String, Object> mergeAndGetSnapshot(DeviceKey key, List<TagReading> readings, long timestampMs) {
         return mergeAndGetTransition(key, readings, timestampMs).currentTags();
