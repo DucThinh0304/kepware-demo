@@ -123,7 +123,10 @@ public class DeviceTemplateCatalog {
                 template.defaultTagGroup(),
                 template.defaultPublishMode(),
                 template.defaultScanRateMs(),
-                template.metrics());
+                template.metrics(),
+                template.deviceScanMode(),
+                template.deviceScanRateMs(),
+                template.sendEveryScan());
 
         templates.put(normalizeKey(effectiveType), normalized);
         persistExternalTemplate(normalized);

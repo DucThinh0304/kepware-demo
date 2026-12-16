@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fpt.kepware.config.DataLoggerProperties;
 import com.fpt.kepware.config.InfluxDbProperties;
 import com.fpt.kepware.config.TelemetryProperties;
 import com.fpt.kepware.dto.PublishMode;
@@ -26,42 +27,34 @@ import org.junit.jupiter.api.Test;
 
 class TelemetryPipelineTest {
 
-    private record WrittenPoint(DeviceKey deviceKey, PublishMode mode, Map<String, Object> tags, long timestampMs) {
-    }
-
-    private final List<WrittenPoint> written = new ArrayList<>();
-    private final List<Integer> batchSizes = new ArrayList<>();
+    private final List<MqttLandingInbox.LandingRow> landed = new ArrayList<>();
     private KepwarePayloadParser parser;
     private DeviceSnapshotCache cache;
     private InfluxDbTelemetryService recordingInflux;
+    private MqttLandingInbox recordingInbox;
     private TelemetryProcessingService processor;
 
     @BeforeEach
     void setUp() {
-        written.clear();
-        batchSizes.clear();
+        landed.clear();
         parser = new KepwarePayloadParser(new ObjectMapper());
         cache = new DeviceSnapshotCache();
         InfluxDbProperties disabledInfluxProps = new InfluxDbProperties(
                 false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry", null, null);
-        recordingInflux = new InfluxDbTelemetryService(disabledInfluxProps) {
+        recordingInflux = new InfluxDbTelemetryService(disabledInfluxProps);
+        recordingInbox = new MqttLandingInbox(DataLoggerProperties.defaults()) {
             @Override
-            public void writeSnapshots(PublishMode mode, List<SnapshotRow> rows, Runnable ack) {
-                if (!rows.isEmpty()) {
-                    batchSizes.add(rows.size());
-                }
-                for (SnapshotRow row : rows) {
-                    written.add(new WrittenPoint(row.deviceKey(), mode, new LinkedHashMap<>(row.fields()), row.timestampMs()));
-                }
+            protected void insertRows(List<LandingRow> rows) {
+                landed.addAll(rows);
             }
         };
         processor = new TelemetryProcessingService(
-                parser, cache, recordingInflux, new TelemetryProperties(10, true));
+                parser, cache, recordingInbox, new TelemetryProperties(10, true));
     }
 
     @Test
-    void skipsPartialColdStartThenWritesFull10TagPointsForCycleAndOnChange() {
-        // 1. Partial cold-start message with only 2 tags for Device1 -> buffered, NOT written
+    void everyMqttValueLandsAsOneRowAndLiveViewMergesPartialUpdates() {
+        // 1. Partial message (2 tags): both values land; nothing is held back for completeness any more.
         String partialPayload = """
                 {
                   "timestamp": 1700000001000,
@@ -72,46 +65,40 @@ class TelemetryPipelineTest {
                 }
                 """;
         processor.processMessage("kepware/onchange", PublishMode.ON_CHANGE, partialPayload);
-        assertThat(written).isEmpty();
-        assertThat(processor.getSkippedIncomplete()).isEqualTo(1);
+        assertThat(landed).hasSize(2);
+        assertThat(landed).extracting(MqttLandingInbox.LandingRow::itemId).containsExactly(
+                "DemoChannel.Device1.Sensors.Tag01_Temperature", "DemoChannel.Device1.Sensors.Tag02_Pressure");
 
-        // 2. Full CYCLE message with 10 tags for Device1 and 10 tags for Device2 -> writes 2 full 10-tag points
-        String fullCyclePayload = buildPayload(1700000002000L, List.of("Device1", "Device2"));
-        processor.processMessage("kepware/cycle", PublishMode.CYCLE, fullCyclePayload);
+        // 2. Full CYCLE message for 2 devices x 10 tags -> 20 rows from one message.
+        processor.processMessage("kepware/cycle", PublishMode.CYCLE,
+                buildPayload(1700000002000L, List.of("Device1", "Device2")));
+        assertThat(landed).hasSize(22);
 
-        assertThat(written).hasSize(2);
-        assertThat(batchSizes).containsExactly(2); // both devices of one MQTT message -> one InfluxDB request
-        assertThat(written.get(0).deviceKey()).isEqualTo(new DeviceKey("DemoChannel", "Device1"));
-        assertThat(written.get(0).mode()).isEqualTo(PublishMode.CYCLE);
-        assertThat(written.get(0).tags()).hasSize(10);
-        assertThat(written.get(1).deviceKey()).isEqualTo(new DeviceKey("DemoChannel", "Device2"));
-        assertThat(written.get(1).mode()).isEqualTo(PublishMode.CYCLE);
-        assertThat(written.get(1).tags()).hasSize(10);
-
-        // 3. ON_CHANGE message with ONLY 1 changed tag on Device1 -> writes 1 point for Device1 with ALL 10 tags!
+        // 3. One changed tag whose own time t differs from the publish time -> item_ts uses t.
         String singleTagChange = """
                 {
                   "timestamp": 1700000005000,
                   "values": [
-                    {"id": "DemoChannel.Device1.Sensors.Tag04_MotorSpeed", "v": 999, "q": true, "t": 1700000005000}
+                    {"id": "DemoChannel.Device1.Sensors.Tag04_MotorSpeed", "v": 999, "q": true, "t": 1700000004321}
                   ]
                 }
                 """;
         processor.processMessage("kepware/onchange", PublishMode.ON_CHANGE, singleTagChange);
+        MqttLandingInbox.LandingRow last = landed.getLast();
+        assertThat(last.itemId()).isEqualTo("DemoChannel.Device1.Sensors.Tag04_MotorSpeed");
+        assertThat(last.numValue()).isEqualTo(999.0);
+        assertThat(last.itemTs()).isEqualTo(LocalDateTime.ofInstant(
+                Instant.ofEpochMilli(1700000004321L), java.time.ZoneOffset.UTC));
 
-        assertThat(written).hasSize(3);
-        WrittenPoint onChangePoint = written.get(2);
-        assertThat(onChangePoint.deviceKey()).isEqualTo(new DeviceKey("DemoChannel", "Device1"));
-        assertThat(onChangePoint.mode()).isEqualTo(PublishMode.ON_CHANGE);
-        assertThat(onChangePoint.tags()).hasSize(10);
-        assertThat(onChangePoint.tags().get("Tag04_MotorSpeed")).isEqualTo(999.0);
-        assertThat(onChangePoint.tags().get("Tag01_Temperature")).isEqualTo(1.0);
+        // Live view: full 10-tag snapshot with the changed tag merged in.
+        Map<String, Object> live = cache.getSnapshot(new DeviceKey("DemoChannel", "Device1")).orElseThrow().tags();
+        assertThat(live).hasSize(10);
+        assertThat(live).containsEntry("Tag04_MotorSpeed", 999.0).containsEntry("Tag01_Temperature", 1.0);
     }
 
     @Test
-    void badQualityTagIsDroppedFromRowInsteadOfRepeatingStaleValueAndRecoversWhenGood() {
+    void badQualityValueLandsWithBadQualityAndLiveViewDropsStaleValue() {
         processor.processMessage("kepware/cycle", PublishMode.CYCLE, buildPayload(1700000002000L, List.of("Device1")));
-        assertThat(written.getLast().tags()).containsEntry("Tag01_Temperature", 1.0);
 
         String badTemp = """
                 {"timestamp": 1700000003000, "values": [
@@ -120,12 +107,12 @@ class TelemetryPipelineTest {
                 """;
         processor.processMessage("kepware/onchange", PublishMode.ON_CHANGE, badTemp);
 
-        // Device is still written (bad tag counts as known), but without the stale value.
-        assertThat(written).hasSize(2);
-        Map<String, Object> badRow = written.getLast().tags();
-        assertThat(badRow).doesNotContainKey("Tag01_Temperature");
-        assertThat(badRow).containsEntry(TelemetryProcessingService.BAD_QUALITY_FIELD, "Tag01_Temperature");
-        assertThat(badRow).hasSize(10); // 9 good tags + bad_quality_tags marker
+        MqttLandingInbox.LandingRow bad = landed.getLast();
+        assertThat(bad.quality()).isEqualTo(MqttLandingInbox.QUALITY_BAD);
+        assertThat(bad.numValue()).isNull();
+        assertThat(bad.strValue()).isNull();
+        assertThat(cache.getSnapshot(new DeviceKey("DemoChannel", "Device1")).orElseThrow().tags())
+                .doesNotContainKey("Tag01_Temperature");
 
         String goodAgain = """
                 {"timestamp": 1700000004000, "values": [
@@ -133,9 +120,9 @@ class TelemetryPipelineTest {
                 ]}
                 """;
         processor.processMessage("kepware/onchange", PublishMode.ON_CHANGE, goodAgain);
-        Map<String, Object> recovered = written.getLast().tags();
-        assertThat(recovered).containsEntry("Tag01_Temperature", 42.0);
-        assertThat(recovered).doesNotContainKey(TelemetryProcessingService.BAD_QUALITY_FIELD);
+        assertThat(landed.getLast().quality()).isEqualTo(MqttLandingInbox.QUALITY_GOOD);
+        assertThat(cache.getSnapshot(new DeviceKey("DemoChannel", "Device1")).orElseThrow().tags())
+                .containsEntry("Tag01_Temperature", 42.0);
     }
 
     @Test
@@ -199,29 +186,16 @@ class TelemetryPipelineTest {
 
     @Test
     void onboardedDeviceOverridesGlobalExpectedTagsAndEnrichesInfluxPointWithBusinessMetadata() {
-        List<RegisteredDeviceMeta> recordedMetas = new ArrayList<>();
-        InfluxDbProperties disabledInfluxProps = new InfluxDbProperties(
-                false, "http://127.0.0.1:8181", "", "kepware_telemetry", "device_telemetry", null, null);
-        InfluxDbTelemetryService metaRecordingInflux = new InfluxDbTelemetryService(disabledInfluxProps) {
-            @Override
-            public void writeSnapshots(PublishMode mode, List<SnapshotRow> rows, Runnable ack) {
-                for (SnapshotRow row : rows) {
-                    written.add(new WrittenPoint(row.deviceKey(), mode, new LinkedHashMap<>(row.fields()), row.timestampMs()));
-                    recordedMetas.add(row.meta());
-                }
-            }
-        };
-
         DeviceRegistryCache registryCache = new DeviceRegistryCache(null);
         DeviceKey pumpKey = new DeviceKey("SN-PUMP-042", "Cooling_Pump");
         RegisteredDeviceMeta pumpMeta = new RegisteredDeviceMeta("SN-PUMP-042", "Pump", "Cooling Pump", 2);
         registryCache.register(pumpKey, pumpMeta);
 
         TelemetryProcessingService onboardedProcessor = new TelemetryProcessingService(
-                parser, new DeviceSnapshotCache(), metaRecordingInflux,
-                new TelemetryProperties(10, true), null, registryCache);
+                parser, new DeviceSnapshotCache(), recordingInbox,
+                new TelemetryProperties(10, true), registryCache);
 
-        // Even though global expectedTagsPerDevice=10, this onboarded pump only monitors 2 metrics -> writes immediately!
+        // Global expectedTagsPerDevice=10, but this onboarded pump monitors 2 metrics -> live view is complete.
         String twoTagPayload = """
                 {
                   "timestamp": 1700000010000,
@@ -233,8 +207,7 @@ class TelemetryPipelineTest {
                 """;
         onboardedProcessor.processMessage("kepware/cycle", PublishMode.CYCLE, twoTagPayload);
 
-        assertThat(written).hasSize(1);
-        assertThat(recordedMetas).containsExactly(pumpMeta);
+        assertThat(landed).hasSize(2);
         assertThat(onboardedProcessor.getSnapshots().getFirst().complete()).isTrue();
         assertThat(onboardedProcessor.getSnapshots().getFirst().expectedTags()).isEqualTo(2);
 

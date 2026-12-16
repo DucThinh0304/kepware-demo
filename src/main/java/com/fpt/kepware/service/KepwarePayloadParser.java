@@ -13,6 +13,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -39,7 +40,15 @@ public class KepwarePayloadParser {
         }
     }
 
-    public record TagReading(String tagName, Object value, boolean goodQuality, long timestampMs) {
+    /**
+     * One tag value. {@code itemId} is the payload's full Kepware tag path ({@code Channel.Device.Group.Tag})
+     * when the payload carried one; the MQTT inbox stores it as the landing {@code item_id} so it matches
+     * the DataLogger item name exactly. {@code null} when the payload only named the tag.
+     */
+    public record TagReading(String tagName, Object value, boolean goodQuality, long timestampMs, @Nullable String itemId) {
+        public TagReading(String tagName, Object value, boolean goodQuality, long timestampMs) {
+            this(tagName, value, goodQuality, timestampMs, null);
+        }
     }
 
     public record ParsedPayload(long batchTimestampMs, Map<DeviceKey, List<TagReading>> readingsByDevice, boolean replayed) {
@@ -96,9 +105,11 @@ public class KepwarePayloadParser {
             }
             DeviceKey deviceKey;
             String tagName;
+            String itemId = null;
             String id = item.path("id").asText(null);
             if (id != null && !id.isBlank()) {
-                String[] parts = id.split("\\.");
+                itemId = id.trim();
+                String[] parts = itemId.split("\\.");
                 if (parts.length < 3) {
                     log.warn("Skipping tag id with unexpected format (expected Channel.Device.[Group.]Tag): {}", id);
                     continue;
@@ -119,7 +130,7 @@ public class KepwarePayloadParser {
             if (!goodQuality) {
                 log.debug("Bad-quality reading for tag {}.{}", deviceKey.fullName(), tagName);
                 byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
-                        .add(new TagReading(tagName, null, false, itemTimestamp));
+                        .add(new TagReading(tagName, null, false, itemTimestamp, itemId));
                 continue;
             }
 
@@ -130,7 +141,7 @@ public class KepwarePayloadParser {
             }
 
             byDevice.computeIfAbsent(deviceKey, k -> new ArrayList<>())
-                    .add(new TagReading(tagName, extractValue(valueNode), true, itemTimestamp));
+                    .add(new TagReading(tagName, extractValue(valueNode), true, itemTimestamp, itemId));
         }
     }
 

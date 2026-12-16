@@ -25,6 +25,7 @@ import com.fpt.kepware.dto.SignalRequest;
 import com.fpt.kepware.dto.onboarding.DeviceDeletionResult;
 import com.fpt.kepware.dto.onboarding.DeviceOnboardingRequest;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult;
+import com.fpt.kepware.dto.onboarding.DeviceTemplate;
 import com.fpt.kepware.dto.onboarding.DeviceProvisioningResult.Action;
 import com.fpt.kepware.dto.onboarding.OnboardedDeviceResponse;
 import com.fpt.kepware.dto.onboarding.OnboardedDeviceResponse.MonitorSummary;
@@ -468,7 +469,7 @@ public class DeviceOnboardingService {
                     boolean tagCreated = ensureSignal(spec, metric);
                     String serverTag = spec.kepwareChannel() + "." + spec.kepwareDevice()
                             + "." + spec.kepwareTagGroup() + "." + metric.kepwareTagName();
-                    boolean itemCreated = ensureIotItem(mqttAgent, serverTag, spec.publishMode(), metric);
+                    boolean itemCreated = ensureIotItem(mqttAgent, serverTag, itemPublishMode(spec), metric);
 
                     if (!knownInDb) {
                         OnboardedMonitorEntity monitorEntity = new OnboardedMonitorEntity();
@@ -638,12 +639,15 @@ public class DeviceOnboardingService {
         if (existsInKepware(() -> deviceService.getDevice(spec.kepwareChannel(), spec.kepwareDevice()))) {
             return false;
         }
+        DeviceTemplate template = templateCatalog.findTemplate(spec.deviceType()).orElse(null);
         return createIdempotently(() -> deviceService.createDevice(new AssetDeviceRequest(
                 spec.kepwareChannel(),
                 spec.kepwareDevice(),
                 spec.driver(),
                 spec.deviceModel(),
-                spec.deviceId())));
+                spec.deviceId(),
+                template != null ? template.deviceScanMode() : null,
+                template != null ? template.deviceScanRateMs() : null)));
     }
 
     private boolean ensureTagGroup(ResolvedDeviceSpec spec) {
@@ -694,6 +698,19 @@ public class DeviceOnboardingService {
                 null,
                 null,
                 null)));
+    }
+
+    /**
+     * The IoT item's mode only sets its "Send every scan" flag (CYCLE = on). A template can turn that off while
+     * the device still uses the CYCLE agent (same agent, topic and format).
+     */
+    private PublishMode itemPublishMode(ResolvedDeviceSpec spec) {
+        Boolean sendEveryScan = templateCatalog.findTemplate(spec.deviceType())
+                .map(DeviceTemplate::sendEveryScan).orElse(null);
+        if (sendEveryScan == null) {
+            return spec.publishMode();
+        }
+        return sendEveryScan ? PublishMode.CYCLE : PublishMode.ON_CHANGE;
     }
 
     private boolean ensureIotItem(String mqttAgent, String serverTag, PublishMode mode, ResolvedMetric metric) {

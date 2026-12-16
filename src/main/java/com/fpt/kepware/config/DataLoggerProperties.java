@@ -17,9 +17,12 @@ public record DataLoggerProperties(
         long maxBackoffMs,
         boolean evaluateAlerts,
         long healthStatusIntervalMs,
-        long landingLagWarnSeconds
+        long landingLagWarnSeconds,
+        long reorderWindowMs
 ) {
     public static final String DEFAULT_INFLUX_TABLE = "device_telemetry_v2";
+    /** Claim only landing rows older than this, so both paths' copies of a reading are usually seen together. */
+    public static final long DEFAULT_REORDER_WINDOW_MS = 2000L;
     public static final String DEFAULT_UNKNOWN_ITEM_DLQ = "./dead-letter/unknown-items.jsonl";
 
     @ConstructorBinding
@@ -45,6 +48,9 @@ public record DataLoggerProperties(
         if (healthStatusIntervalMs <= 0) {
             healthStatusIntervalMs = 10_000L;
         }
+        if (reorderWindowMs < 0) {
+            reorderWindowMs = 0L;
+        }
         if (landingLagWarnSeconds <= 0) {
             landingLagWarnSeconds = 15L;
         }
@@ -61,6 +67,7 @@ public record DataLoggerProperties(
                 30_000L,
                 true,
                 10_000L,
-                15L);
+                15L,
+                DEFAULT_REORDER_WINDOW_MS);
     }
 }

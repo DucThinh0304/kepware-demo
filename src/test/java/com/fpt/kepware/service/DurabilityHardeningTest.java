@@ -188,19 +188,19 @@ class DurabilityHardeningTest {
     @Test
     void rawDeadLetterSavesMalformedPayloadAndRefusesAckWhenDiskWriteFails() throws Exception {
         KepwarePayloadParser parser = new KepwarePayloadParser(mapper);
-        InfluxDbTelemetryService influx = mock(InfluxDbTelemetryService.class);
+        MqttLandingInbox inbox = new MqttLandingInbox(com.fpt.kepware.config.DataLoggerProperties.defaults()) {
+            @Override
+            protected void insertRows(List<LandingRow> rows) {
+                throw new AssertionError("unparseable payload must not reach the landing table");
+            }
+        };
 
         // 1. Valid path: malformed JSON is saved to raw-mqtt.log and ack runs
         Path rawLog = tmp.resolve("raw-mqtt.log");
         TelemetryProcessingService svc = new TelemetryProcessingService(
-                parser, new DeviceSnapshotCache(), influx, new TelemetryProperties(2, true, rawLog.toString()));
+                parser, new DeviceSnapshotCache(), inbox, new TelemetryProperties(2, true, rawLog.toString()));
 
         AtomicBoolean acked = new AtomicBoolean(false);
-        doAnswer(inv -> {
-            ((Runnable) inv.getArgument(2)).run();
-            return null;
-        }).when(influx).writeSnapshots(any(), any(), any());
-
         svc.processMessage("kepware/cycle", PublishMode.CYCLE, "{not-valid-json", () -> acked.set(true));
         assertThat(acked).isTrue();
         assertThat(svc.getRawDeadLettered()).isEqualTo(1);
@@ -209,7 +209,7 @@ class DurabilityHardeningTest {
         // 2. Unwritable path (existing directory): throws and NEVER acks
         Path dirAsFile = Files.createDirectory(tmp.resolve("blocked-dir"));
         TelemetryProcessingService failingSvc = new TelemetryProcessingService(
-                parser, new DeviceSnapshotCache(), influx, new TelemetryProperties(2, true, dirAsFile.toString()));
+                parser, new DeviceSnapshotCache(), inbox, new TelemetryProperties(2, true, dirAsFile.toString()));
         AtomicBoolean badAcked = new AtomicBoolean(false);
 
         assertThatThrownBy(() -> failingSvc.processMessage(

@@ -7,24 +7,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fpt.kepware.config.TelemetryProperties;
 import com.fpt.kepware.dto.DeviceSnapshotResponse;
 import com.fpt.kepware.dto.PublishMode;
-import com.fpt.kepware.service.DeviceSnapshotCache.MergeResult;
-import com.fpt.kepware.service.InfluxDbTelemetryService.SnapshotRow;
 import com.fpt.kepware.service.KepwarePayloadParser.DeviceKey;
 import com.fpt.kepware.service.KepwarePayloadParser.ParsedPayload;
 import com.fpt.kepware.service.KepwarePayloadParser.TagReading;
-import com.fpt.kepware.service.alert.AlertEvaluationService;
 import com.fpt.kepware.service.onboarding.DeviceRegistryCache;
 import com.fpt.kepware.service.onboarding.DeviceRegistryCache.RegisteredDeviceMeta;
 
@@ -35,9 +29,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
- * Processes incoming Kepware/ThingWorx MQTT messages, merges partial ON_CHANGE updates into each
- * device's full tag snapshot (newest-wins by tag event time), writes complete multi-tag data points
- * to InfluxDB, dead-letters unparseable raw payloads, and evaluates alert rules.
+ * MQTT inbox for Kepware IoT Gateway (and ThingWorx-format) messages. Each message is parsed and stored as
+ * {@code telemetry_landing} rows by {@link MqttLandingInbox}; the MQTT message is acked only after that
+ * commit. It then updates the in-memory live-view cache. It never writes InfluxDB and never evaluates
+ * alerts: {@link TelemetryIngestor} does both, for MQTT and DataLogger rows alike.
  */
 @Service
 public class TelemetryProcessingService {
@@ -49,14 +44,12 @@ public class TelemetryProcessingService {
 
     private final KepwarePayloadParser parser;
     private final DeviceSnapshotCache snapshotCache;
-    private final InfluxDbTelemetryService influxDb;
+    private final MqttLandingInbox inbox;
     private final TelemetryProperties props;
-    private final AlertEvaluationService alertEvaluationService;
-    private final DeviceRegistryCache deviceRegistryCache;
+    private final @Nullable DeviceRegistryCache deviceRegistryCache;
     private final Path rawDeadLetterFile;
 
     private final AtomicLong messagesReceived = new AtomicLong();
-    private final AtomicLong skippedIncomplete = new AtomicLong();
     private final AtomicLong rawDeadLettered = new AtomicLong();
     private final AtomicLong lastEventTimestampMs = new AtomicLong();
     private final AtomicLong lastProcessedAtMs = new AtomicLong();
@@ -64,33 +57,22 @@ public class TelemetryProcessingService {
     public TelemetryProcessingService(
             KepwarePayloadParser parser,
             DeviceSnapshotCache snapshotCache,
-            InfluxDbTelemetryService influxDb,
+            MqttLandingInbox inbox,
             TelemetryProperties props) {
-        this(parser, snapshotCache, influxDb, props, null, null);
-    }
-
-    public TelemetryProcessingService(
-            KepwarePayloadParser parser,
-            DeviceSnapshotCache snapshotCache,
-            InfluxDbTelemetryService influxDb,
-            TelemetryProperties props,
-            @Nullable AlertEvaluationService alertEvaluationService) {
-        this(parser, snapshotCache, influxDb, props, alertEvaluationService, null);
+        this(parser, snapshotCache, inbox, props, null);
     }
 
     @Autowired
     public TelemetryProcessingService(
             KepwarePayloadParser parser,
             DeviceSnapshotCache snapshotCache,
-            InfluxDbTelemetryService influxDb,
+            MqttLandingInbox inbox,
             TelemetryProperties props,
-            @Nullable AlertEvaluationService alertEvaluationService,
             @Nullable DeviceRegistryCache deviceRegistryCache) {
         this.parser = parser;
         this.snapshotCache = snapshotCache;
-        this.influxDb = influxDb;
+        this.inbox = inbox;
         this.props = props;
-        this.alertEvaluationService = alertEvaluationService;
         this.deviceRegistryCache = deviceRegistryCache;
         this.rawDeadLetterFile = Path.of(props.resolvedRawDeadLetterFile());
     }
@@ -100,126 +82,50 @@ public class TelemetryProcessingService {
     }
 
     /**
-     * @param ack acknowledges the MQTT message; it is handed to the writer with this message's rows and
-     *            runs only after they are stored, so a crash before that means the broker redelivers.
+     * @param ack acknowledges the MQTT message. It runs only after the message's landing rows are committed
+     *            (or after an unparseable payload is saved to the raw dead-letter file). If neither happens,
+     *            the message stays un-acked and the broker redelivers it.
      */
     public void processMessage(String topic, PublishMode mode, String rawPayload, Runnable ack) {
         messagesReceived.incrementAndGet();
-        List<SnapshotRow> rows = new ArrayList<>();
-        List<PendingEvaluation> evaluations = new ArrayList<>();
-        boolean shouldAck = true;
-        try {
-            collectRows(topic, mode, rawPayload, rows, evaluations);
-        } catch (UncheckedIOException dlqIoFailure) {
-            // Raw dead-letter could not be written: never acknowledge so the broker redelivers.
-            shouldAck = false;
-            throw dlqIoFailure;
-        } finally {
-            if (shouldAck) {
-                // Every message goes to the writer, even with no rows, so acks keep MQTT arrival order.
-                influxDb.writeSnapshots(mode, rows, ack);
-            }
-        }
 
-        if (alertEvaluationService != null) {
-            for (PendingEvaluation pending : evaluations) {
-                try {
-                    alertEvaluationService.evaluate(
-                            pending.deviceKey(), mode, pending.transition().currentTags(),
-                            pending.transition().previousTags(), pending.timestampMs(),
-                            pending.transition().badQualityTags());
-                } catch (Exception e) {
-                    log.error("Alert evaluation failed for device {}: {}",
-                            pending.deviceKey().fullName(), e.getMessage());
-                }
-            }
-        }
-    }
-
-    private void collectRows(
-            String topic, PublishMode mode, String rawPayload,
-            List<SnapshotRow> rows, List<PendingEvaluation> evaluations) {
         ParsedPayload parsed;
         try {
             parsed = parser.parse(rawPayload);
         } catch (RuntimeException e) {
             log.warn("Failed to parse MQTT message on topic {}: {}", topic, e.getMessage());
+            // Throws UncheckedIOException if the file cannot be written: no ack, the broker redelivers.
             writeRawDeadLetter(topic, mode, rawPayload, e.getMessage());
+            ack.run();
             return;
         }
 
         if (parsed.readingsByDevice().isEmpty()) {
             log.debug("No valid tag readings found in MQTT message on topic {}", topic);
             writeRawDeadLetter(topic, mode, rawPayload, "Payload contained no valid tag readings");
+            ack.run();
             return;
         }
 
+        if (!inbox.storeUntilCommitted(topic, parsed)) {
+            return; // shutting down: leave it un-acked
+        }
+        ack.run();
+
         lastEventTimestampMs.set(parsed.batchTimestampMs());
         lastProcessedAtMs.set(System.currentTimeMillis());
-
-        for (Map.Entry<DeviceKey, List<TagReading>> entry : parsed.readingsByDevice().entrySet()) {
-            DeviceKey deviceKey = entry.getKey();
-            List<TagReading> incoming = entry.getValue();
-
-            MergeResult transition =
-                    snapshotCache.mergeAndGetTransition(deviceKey, incoming, parsed.batchTimestampMs());
-
-            if (transition.staleReplay()) {
-                // Historical replay older than current live state: write incoming values directly to InfluxDB
-                // at their historical timestamp without overwriting newer snapshot cache or triggering alerts.
-                Map<String, Object> replayFields = buildIncomingFields(incoming);
-                if (!replayFields.isEmpty()) {
-                    RegisteredDeviceMeta registeredMeta = deviceRegistryCache != null
-                            ? deviceRegistryCache.findByDeviceKey(deviceKey).orElse(null)
-                            : null;
-                    rows.add(new SnapshotRow(deviceKey, replayFields, parsed.batchTimestampMs(), registeredMeta));
-                }
-                continue;
-            }
-
-            Map<String, Object> fullSnapshot = transition.currentTags();
-            Set<String> badTags = transition.badQualityTags();
-            RegisteredDeviceMeta registeredMeta = deviceRegistryCache != null
-                    ? deviceRegistryCache.findByDeviceKey(deviceKey).orElse(null)
-                    : null;
-            int expectedTags = registeredMeta != null
-                    ? registeredMeta.expectedTagCount()
-                    : props.expectedTagsPerDevice();
-
-            // A bad-quality tag is "known but unusable": it counts toward completeness so one failed
-            // sensor does not stop the whole device from being written.
-            int knownTags = fullSnapshot.size() + badTags.size();
-            if (props.requireCompleteSnapshot() && knownTags < expectedTags) {
-                skippedIncomplete.incrementAndGet();
-                log.info("Buffering snapshot for {} (mode={}, arrived={}, cached={}/{})",
-                        deviceKey.fullName(), mode, incoming.size(), knownTags, expectedTags);
-                continue;
-            }
-
-            Map<String, Object> fields = fullSnapshot;
-            if (!badTags.isEmpty()) {
-                fields = new LinkedHashMap<>(fullSnapshot);
-                fields.put(BAD_QUALITY_FIELD, String.join(",", new TreeSet<>(badTags)));
-            }
-            rows.add(new SnapshotRow(deviceKey, fields, parsed.batchTimestampMs(), registeredMeta));
-            evaluations.add(new PendingEvaluation(deviceKey, transition, parsed.batchTimestampMs()));
-        }
+        updateLiveView(parsed);
     }
 
-    private static Map<String, Object> buildIncomingFields(List<TagReading> incoming) {
-        Map<String, Object> fields = new LinkedHashMap<>();
-        Set<String> bad = new TreeSet<>();
-        for (TagReading r : incoming) {
-            if (r.goodQuality()) {
-                fields.put(r.tagName(), r.value());
-            } else {
-                bad.add(r.tagName());
+    /** Live view only: newest-wins merge per device. Storage and alerts happen in TelemetryIngestor. */
+    private void updateLiveView(ParsedPayload parsed) {
+        for (Map.Entry<DeviceKey, List<TagReading>> entry : parsed.readingsByDevice().entrySet()) {
+            try {
+                snapshotCache.mergeAndGetTransition(entry.getKey(), entry.getValue(), parsed.batchTimestampMs());
+            } catch (RuntimeException e) {
+                log.warn("Live view update failed for {}: {}", entry.getKey().fullName(), e.getMessage());
             }
         }
-        if (!bad.isEmpty()) {
-            fields.put(BAD_QUALITY_FIELD, String.join(",", bad));
-        }
-        return fields;
     }
 
     private synchronized void writeRawDeadLetter(String topic, PublishMode mode, String rawPayload, String error) {
@@ -243,9 +149,6 @@ public class TelemetryProcessingService {
         }
     }
 
-    private record PendingEvaluation(DeviceKey deviceKey, MergeResult transition, long timestampMs) {
-    }
-
     public List<DeviceSnapshotResponse> getSnapshots() {
         return snapshotCache.getAllSnapshots(key -> deviceRegistryCache != null
                 ? deviceRegistryCache.findByDeviceKey(key)
@@ -254,16 +157,17 @@ public class TelemetryProcessingService {
                 : props.expectedTagsPerDevice());
     }
 
+    /** Called on shutdown before the MQTT client closes: a message waiting for PostgreSQL stays un-acked. */
+    public void stopRetrying() {
+        inbox.stop();
+    }
+
     public void clearSnapshots() {
         snapshotCache.clear();
     }
 
     public long getMessagesReceived() {
         return messagesReceived.get();
-    }
-
-    public long getSkippedIncomplete() {
-        return skippedIncomplete.get();
     }
 
     public long getRawDeadLettered() {

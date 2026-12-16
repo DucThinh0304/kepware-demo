@@ -1,0 +1,70 @@
+# Local dev / demo stack for a machine with Docker (not the production layout: production runs these as
+# Windows services). Kepware and the Spring app run on the host and reach these on 127.0.0.1.
+# Guide: infra/local-docker/README.md
+name: kepware-local
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: kepware-postgres
+    environment:
+      POSTGRES_DB: kepware_alerts
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-kepware-dev}
+      DATALOGGER_PASSWORD: ${DATALOGGER_PASSWORD:-datalogger-dev}
+    ports:
+      - "127.0.0.1:${PG_PORT:-5432}:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      # Run once, in this order, on first start (empty volume) only.
+      - ../postgres/001-telemetry-landing.sql:/docker-entrypoint-initdb.d/01-telemetry-landing.sql:ro
+      - ../postgres/002-landing-source-and-dedup.sql:/docker-entrypoint-initdb.d/02-landing-source-and-dedup.sql:ro
+      - ../postgres/003-landing-datalogger-numeric-id.sql:/docker-entrypoint-initdb.d/025-landing-datalogger-numeric-id.sql:ro
+      - ./postgres/03-datalogger-role.sh:/docker-entrypoint-initdb.d/03-datalogger-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d kepware_alerts"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Main broker: Kepware IoT Gateway -> here -> Spring MQTT inbox.
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: kepware-mosquitto
+    ports:
+      - "127.0.0.1:${MQTT_PORT:-1883}:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+
+  # Separate "external" broker: Spring's outbox -> here (kepware/external/#).
+  mosquitto-external:
+    image: eclipse-mosquitto:2
+    container_name: kepware-mosquitto-external
+    ports:
+      - "127.0.0.1:${MQTT_EXTERNAL_PORT:-1884}:1884"
+    volumes:
+      - ./mosquitto/external.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-external-data:/mosquitto/data
+
+  influxdb:
+    image: influxdb:3-core
+    container_name: kepware-influxdb
+    # Dev only: no auth, so any INFLUXDB3_TOKEN value works. Database kepware_telemetry is created on first write.
+    command:
+      - influxdb3
+      - serve
+      - --node-id=local01
+      - --object-store=file
+      - --data-dir=/var/lib/influxdb3/data
+      - --without-auth
+    ports:
+      - "127.0.0.1:${INFLUX_PORT:-8181}:8181"
+    volumes:
+      - influx-data:/var/lib/influxdb3
+
+volumes:
+  pg-data:
+  mosquitto-data:
+  mosquitto-external-data:
+  influx-data:

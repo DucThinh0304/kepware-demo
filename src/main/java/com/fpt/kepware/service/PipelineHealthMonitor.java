@@ -97,6 +97,13 @@ public class PipelineHealthMonitor {
         transition(PathName.LIVE, PathState.DOWN, safeReason);
     }
 
+    /**
+     * Pending rows that are normal while both paths keep landing new readings (~24 rows/s in the 4-asset
+     * demo). Only a backlog above this counts as DRAINING, so INGEST does not flip state every second.
+     * shortcut: fixed row count tuned for the demo, make it configurable or time-based before production
+     */
+    static final long STEADY_PENDING_ROWS = 100L;
+
     public synchronized void onIngestSuccess(
             int claimedRows,
             long pendingAfter,
@@ -121,10 +128,13 @@ public class PipelineHealthMonitor {
             }
         }
 
+        // Recovering from an outage, or a big first batch (e.g. Spring was down): report it as a drain.
         boolean wasDraining = pathStates.get(PathName.INGEST) == PathState.DRAINING
-                || pathStates.get(PathName.INGEST) == PathState.DOWN;
+                || pathStates.get(PathName.INGEST) == PathState.DOWN
+                || claimedRows > STEADY_PENDING_ROWS;
+        boolean backlog = pendingAfter > STEADY_PENDING_ROWS;
 
-        if (batchSeqWindows != null && (wasDraining || pendingAfter > 0)) {
+        if (batchSeqWindows != null && (wasDraining || backlog)) {
             batchSeqWindows.forEach((device, summary) -> drainWindowSeq.merge(device, summary,
                     (a, b) -> new SeqSummary(
                             Math.min(a.minSeq(), b.minSeq()),
@@ -132,7 +142,7 @@ public class PipelineHealthMonitor {
                             a.count() + b.count())));
         }
 
-        if (pendingAfter > 0) {
+        if (backlog) {
             transition(PathName.INGEST, PathState.DRAINING, "BACKLOG_DRAINING");
         } else {
             if (wasDraining) {
@@ -233,23 +243,27 @@ public class PipelineHealthMonitor {
         emitSeqTrack(liveSeqByDevice, pendingCount);
     }
 
+    /** One line for all devices: the live view's seq (MQTT) next to the last seq stored in InfluxDB. */
     private void emitSeqTrack(Map<String, Long> liveSeqByDevice, long pendingCount) {
         Map<String, Long> ingestSeqByDevice = readSeqFromCache(ingestorSnapshotCache);
         Set<String> devices = new TreeSet<>(liveSeqByDevice.keySet());
         devices.addAll(ingestSeqByDevice.keySet());
         devices.addAll(lastIngestedSeq.keySet());
+        StringBuilder line = new StringBuilder();
         for (String device : devices) {
             Long liveSeq = liveSeqByDevice.get(device);
-            Long influxSeq = ingestSeqByDevice.getOrDefault(device, lastIngestedSeq.get(device));
-            if (liveSeq != null || influxSeq != null) {
-                log.info("SEQ_TRACK {} live={} landing={} influx={} backlog={}",
-                        device,
-                        liveSeq != null ? liveSeq : "-",
-                        lastIngestedSeq.getOrDefault(device, influxSeq) != null
-                                ? lastIngestedSeq.getOrDefault(device, influxSeq) : "-",
-                        influxSeq != null ? influxSeq : "-",
-                        pendingCount);
+            Long influxSeq = lastIngestedSeq.getOrDefault(device, ingestSeqByDevice.get(device));
+            if (liveSeq == null && influxSeq == null) {
+                continue;
             }
+            if (!line.isEmpty()) {
+                line.append(" | ");
+            }
+            line.append(device).append(" live=").append(liveSeq != null ? liveSeq : "-")
+                    .append(" influx=").append(influxSeq != null ? influxSeq : "-");
+        }
+        if (!line.isEmpty()) {
+            log.info("SEQ_TRACK backlog={} {}", pendingCount, line);
         }
     }
 

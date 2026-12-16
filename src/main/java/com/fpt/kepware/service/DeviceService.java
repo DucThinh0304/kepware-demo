@@ -55,9 +55,16 @@ public class DeviceService {
     }
 
     private ObjectNode toBody(AssetDeviceRequest request) {
-        return kepware.newBody(request.assetName())
+        ObjectNode body = kepware.newBody(request.assetName())
                 .put("servermain.MULTIPLE_TYPES_DEVICE_DRIVER", request.driver())
                 .put("servermain.DEVICE_MODEL", request.deviceModel() == null ? 0 : request.deviceModel())
                 .put("servermain.DEVICE_ID_STRING", request.deviceId());
+        if (request.scanMode() != null) {
+            body.put("servermain.DEVICE_SCAN_MODE", request.scanMode());
+        }
+        if (request.scanModeRateMs() != null) {
+            body.put("servermain.DEVICE_SCAN_MODE_RATE_MS", request.scanModeRateMs());
+        }
+        return body;
     }
 }

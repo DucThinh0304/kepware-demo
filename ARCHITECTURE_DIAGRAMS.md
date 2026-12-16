@@ -1,10 +1,11 @@
 # System Architecture & Flow Diagrams (Kepware Integration Platform)
 
-Mermaid diagrams for the Spring Boot (`4.1.2`, Java `21`) backend. Telemetry is stored through
-**Kepware DataLogger + Store & Forward → PostgreSQL → Spring `TelemetryIngestor` → InfluxDB 3**; MQTT
-is used only for the live view. Sections 1–4 show that storage path (being built in phase 1, see
-[docs/datalogger-architecture-v6.md](docs/datalogger-architecture-v6.md)); sections 5–11 show the
-rest of the application.
+Mermaid diagrams for the Spring Boot (`4.1.2`, Java `21`) backend. Every reading travels **two
+independent paths into one PostgreSQL inbox**: Kepware IoT Gateway → Mosquitto → Spring (main path) and
+Kepware DataLogger + Store & Forward → PostgreSQL (safety net). `TelemetryIngestor` stores each reading
+once in InfluxDB 3. Sections 1–4 show that storage path (design:
+[docs/datalogger-architecture-v7.md](docs/datalogger-architecture-v7.md)); sections 5–11 show the rest
+of the application.
 
 ---
 
@@ -14,98 +15,98 @@ rest of the application.
 flowchart TB
     subgraph Kepware["Kepware Server"]
         Dev["Channel &lt;serial&gt; / Device &lt;device_name&gt; / Monitored tags"]
-        DL["DataLogger (narrow, Store & Forward)"]
+        GW["IoT Gateway MQTT (QoS 1)"]
+        DL["DataLogger (narrow)"]
         SF[("Store & Forward file (disk)")]
-        GW["IoT Gateway MQTT"]
         Cfg["Config API (:57512)"]
         Ua["OPC-UA (:49320)"]
     end
 
+    Broker["Mosquitto (:1883)"]
+    Ext["External Mosquitto (:1884)"]
+
     subgraph Storage["Storage"]
-        Landing[("PostgreSQL telemetry_landing")]
-        PG[("PostgreSQL alert_events, onboarded_devices")]
+        Landing[("PostgreSQL telemetry_landing + reading_key")]
+        PG[("PostgreSQL alert_events, external_mqtt_outbox, onboarded_devices")]
         Influx[("InfluxDB 3 device_telemetry, asset_alerts")]
     end
 
-    Broker["Mosquitto (:1883), live view only"]
-
     subgraph Spring["Spring Boot (:8080), single instance"]
-        Ingest["TelemetryIngestor"]
-        Cache["DeviceSnapshotCache"]
+        Inbox["MQTT inbox (MqttSubscriberService, manual ack after insert)"]
+        LiveCache["Live-view cache"]
+        Ingest["TelemetryIngestor (dedup, one transaction)"]
         Alerts["AlertEvaluationService + AlertStorageDispatcher"]
-        Live["MqttSubscriberService -> live-view cache"]
+        Bridge["ExternalMqttBridgeService"]
         Api["REST API: onboarding, Kepware CRUD, OPC-UA, alert rules, query/export, SQL"]
-        Bridge["ExternalMqttBridgeService (optional)"]
     end
 
+    Dev --> GW --> Broker --> Inbox
+    Inbox --> Landing
+    Inbox --> LiveCache
     Dev --> DL
+    DL --> Landing
     DL -- "PostgreSQL down" --> SF
     SF -- "drain" --> Landing
-    DL --> Landing
-    Landing --> Ingest
-    Ingest --> Cache --> Influx
+    Landing --> Ingest --> Influx
     Ingest --> Alerts --> PG
-    Dev --> GW --> Broker --> Live
+    Ingest --> PG
+    PG --> Bridge --> Ext
     Api --> Cfg
     Api --> Ua
     Api --> Influx
     Api --> PG
-    Alerts --> Bridge
 ```
 
 ---
 
-## 2. Ingest Transaction (TelemetryIngestor, every 1 s)
+## 2. MQTT Inbox and Ingest Transaction
 
 ```mermaid
 sequenceDiagram
-    participant Ing as TelemetryIngestor
+    participant Broker as Mosquitto
+    participant Inbox as MQTT inbox
+    participant DL as DataLogger
     participant PG as PostgreSQL
-    participant Cache as DeviceSnapshotCache
+    participant Ing as TelemetryIngestor
     participant Influx as InfluxDB 3
     participant Alert as AlertEvaluationService
 
-    Ing->>PG: BEGIN; SELECT pending rows FOR UPDATE SKIP LOCKED
-    Ing->>Ing: parse item_id, sort by (device, item_ts), group same timestamp
-    Ing->>Cache: mergeAndGetTransition (per device, per timestamp)
-    Ing->>Influx: write snapshot rows (same tag set as before)
-    alt Influx retryable failure
-        Ing->>PG: ROLLBACK (rows stay pending; retry with backoff 0.5 s .. 30 s)
-    else Influx non-retryable 4xx
-        Ing->>Ing: append rows to ./dead-letter/telemetry.lp, continue
+    Broker->>Inbox: message (QoS 1)
+    Inbox->>PG: insert one landing row per value (source=MQTT, item_ts = value's t)
+    alt insert committed
+        Inbox->>Broker: ack
+    else PostgreSQL down
+        Inbox--xBroker: no ack (broker redelivers)
     end
-    Ing->>Alert: evaluate (late=true if reading older than 60 s)
-    Alert->>PG: insert/update alert_events (same transaction)
-    Ing->>PG: UPDATE telemetry_landing SET ingested_at = now(); COMMIT
+    DL->>PG: insert landing rows (source=DATALOGGER)
+
+    Ing->>PG: BEGIN; claim pending rows older than 2 s (FOR UPDATE SKIP LOCKED)
+    Ing->>PG: INSERT reading_key ON CONFLICT DO NOTHING RETURNING (first copies)
+    Ing->>PG: mark other rows duplicate (DEDUP_SKIPPED)
+    Ing->>Ing: group by (device, item_ts) -> ingestorSnapshotCache
+    Ing->>Influx: write snapshots
+    alt Influx retryable failure
+        Ing->>PG: ROLLBACK (rows stay pending; backoff 0.5 s .. 30 s)
+    end
+    Ing->>Alert: evaluateStrict (late=true if older than 60 s)
+    Alert->>PG: alert_events (same transaction)
+    Ing->>PG: external_mqtt_outbox rows; mark ingested; COMMIT
     opt COMMIT fails
         Ing->>Alert: rehydrate alert state from PostgreSQL
     end
 ```
 
-A crash before COMMIT leaves the rows pending: they are claimed again, InfluxDB overwrites the same
-points, and the alert rows were rolled back.
-
 ---
 
 ## 3. Where Readings Wait During an Outage
 
-```mermaid
-flowchart LR
-    K["Kepware DataLogger"] -->|"PostgreSQL down: buffer"| SF[("Store & Forward file")]
-    SF -->|"PostgreSQL back: drain in order"| L[("telemetry_landing")]
-    K -->|normal| L
-    L -->|"Spring or InfluxDB down: rows stay pending"| L
-    L -->|"ingest + commit"| I[("InfluxDB")]
-    G["IoT Gateway"] -->|"Mosquitto down: live view freezes, storage unaffected"| M["Mosquitto"]
-```
-
-| Down | Readings wait in | Visible as |
-|---|---|---|
-| PostgreSQL | Store & Forward file | Folder size grows, then shrinks to 0 |
-| Spring | `telemetry_landing` | Pending rows rise, then drain |
-| InfluxDB | `telemetry_landing` | Pending rows rise; `INGEST_RETRY` logs |
-| Mosquitto | Nowhere | Live view frozen; InfluxDB keeps counting |
-| Kepware | Not taken | `GAP_UNRECOVERABLE` recorded |
+| Down | MQTT path | DataLogger path | Visible as |
+|---|---|---|---|
+| Mosquitto | Lost on this path | Keeps every reading | `GAP_FILLED source=DATALOGGER` |
+| Spring | Broker queue | Landing pending rows | Both drain on restart; `DEDUP_SKIPPED` |
+| PostgreSQL | Broker (no ack) | Store & Forward file | Folder grows, then shrinks to 0 |
+| InfluxDB | Landing pending rows | Landing pending rows | `INGEST_RETRY`, then drain |
+| Kepware | Not read | Not read | `GAP_UNRECOVERABLE` |
 
 ---
 
@@ -114,19 +115,20 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     participant App as Spring startup
-    participant Hyd as DeviceSnapshotHydrator
+    participant Ing as TelemetryIngestor
     participant Influx as InfluxDB 3
-    participant Cache as DeviceSnapshotCache
+    participant Cache as ingestorSnapshotCache
     participant Alert as AlertEvaluationService
     participant PG as PostgreSQL
-    participant Ing as TelemetryIngestor
+    participant Broker as Mosquitto
 
-    App->>Hyd: hydrate per onboarded device
-    Hyd->>Influx: latest row per device
-    Hyd->>Cache: hydrate (never overwrites newer values)
-    App->>Alert: hydrateActiveStatesOnStartup
+    App->>Ing: hydrateOnStartup (latest row per onboarded device)
+    Ing->>Influx: query latest rows
+    Ing->>Cache: hydrate (never overwrites newer values)
+    App->>Alert: hydrate active alert states
     Alert->>PG: load open alerts
-    App->>Ing: start loop (pending rows from the outage are ingested first, in id order)
+    App->>Broker: reconnect with the fixed client id (queued messages delivered)
+    App->>Ing: start loop (pending landing rows ingested first, in id order)
 ```
 
 ---

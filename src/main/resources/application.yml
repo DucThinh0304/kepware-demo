@@ -135,6 +135,8 @@ datalogger:
   evaluate-alerts: true
   health-status-interval-ms: 10000
   landing-lag-warn-seconds: 15
+  # Claim landing rows only after they are this old (both paths' copies usually land together). 0 = off.
+  reorder-window-ms: 2000
 
 demo:
   crash-point: "${DEMO_CRASH_POINT:}"

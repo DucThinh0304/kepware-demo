@@ -37,8 +37,9 @@ import org.springframework.stereotype.Service;
 /**
  * Subscribes to configured (and dynamically added) MQTT topics using per-topic
  * {@link IMqttMessageListener} callbacks. Telemetry topics configured under
- * {@code mqtt.subscriptions} route directly to {@link TelemetryProcessingService}
- * with their bound {@link PublishMode}, and additional topics can attach custom listeners.
+ * {@code mqtt.subscriptions} route to {@link TelemetryProcessingService} (the MQTT inbox, which acks
+ * only after the landing rows commit) with their bound {@link PublishMode}; additional topics can attach
+ * custom listeners.
  */
 @Service
 public class MqttSubscriberService implements MqttCallbackExtended {
@@ -340,6 +341,8 @@ public class MqttSubscriberService implements MqttCallbackExtended {
     @PreDestroy
     public void stop() {
         shuttingDown = true;
+        // A message still waiting for PostgreSQL gives up without an ack; the broker redelivers it on restart.
+        processor.stopRetrying();
         connector.shutdownNow();
         if (client != null) {
             try {

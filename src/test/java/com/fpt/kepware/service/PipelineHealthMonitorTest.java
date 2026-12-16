@@ -46,8 +46,15 @@ class PipelineHealthMonitorTest {
         assertThat(monitor.getPathState(PathName.LIVE)).isEqualTo(PathState.HEALTHY);
 
         // 2. Draining backlog transitions INGEST DRAINING -> HEALTHY
-        monitor.onIngestSuccess(5, 10L, Map.of("DEMO01.DEMO01", 50L),
+        monitor.onIngestSuccess(5, 500L, Map.of("DEMO01.DEMO01", 50L),
                 Map.of("DEMO01.DEMO01", new SeqSummary(46L, 50L, 5L)));
+        assertThat(monitor.getPathState(PathName.INGEST)).isEqualTo(PathState.DRAINING);
+
+        // Steady inflow (a few pending rows every second) is not a backlog: no DRAINING flip-flop.
+        monitor.onIngestSuccess(24, 24L, Map.of("DEMO01.DEMO01", 55L), Map.of());
+        monitor.onIngestSuccess(24, 24L, Map.of("DEMO01.DEMO01", 56L), Map.of());
+        assertThat(monitor.getPathState(PathName.INGEST)).isEqualTo(PathState.HEALTHY);
+        monitor.onIngestSuccess(5, 500L, Map.of("DEMO01.DEMO01", 57L), Map.of());
         assertThat(monitor.getPathState(PathName.INGEST)).isEqualTo(PathState.DRAINING);
 
         monitor.onIngestSuccess(10, 0L, Map.of("DEMO01.DEMO01", 60L),

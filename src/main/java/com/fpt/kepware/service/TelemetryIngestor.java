@@ -64,6 +64,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class TelemetryIngestor {
 
     private static final Logger log = LoggerFactory.getLogger(TelemetryIngestor.class);
+    /**
+     * A batch at least this big is a drain after an outage (steady demo traffic is ~24 rows/s), so its
+     * per-batch lines (INGEST_BATCH, DEDUP_SKIPPED, INGEST_STALE_NO_ALERT) are logged at INFO; ordinary
+     * batches log them at DEBUG so the demo log stays readable.
+     * shortcut: fixed row count tuned for the 4-asset demo, make it configurable before production
+     */
+    static final int NOTABLE_BATCH_ROWS = 100;
     private static final Set<String> METADATA_COLUMNS = Set.of(
             "time", "channel", "device", "publish_mode",
             "serial_number", "device_type", "device_name", TelemetryProcessingService.BAD_QUALITY_FIELD);
@@ -81,19 +88,22 @@ public class TelemetryIngestor {
             int deduplicatedRows,
             int snapshotsWritten,
             int staleReplays,
-            boolean skippedDueToBackoff
+            boolean skippedDueToBackoff,
+            int lateRows,
+            boolean notable
     ) {
         public static IngestResult empty() {
-            return new IngestResult(0, 0, 0, 0, 0, 0, false);
+            return new IngestResult(0, 0, 0, 0, 0, 0, false, 0, false);
         }
 
         public static IngestResult skippedBackoff() {
-            return new IngestResult(0, 0, 0, 0, 0, 0, true);
+            return new IngestResult(0, 0, 0, 0, 0, 0, true, 0, false);
         }
     }
 
     private record LandingRow(
             long id,
+            String source,
             String itemId,
             @Nullable Double numValue,
             @Nullable String strValue,
@@ -105,6 +115,7 @@ public class TelemetryIngestor {
 
     private record ParsedReading(
             long id,
+            String source,
             DeviceKey deviceKey,
             String tagName,
             @Nullable Object value,
@@ -142,8 +153,29 @@ public class TelemetryIngestor {
             Stage stage,
             IngestResult result,
             Map<String, Long> latestSeqByDevice,
-            Map<String, SeqSummary> seqWindowsByDevice
+            Map<String, SeqSummary> seqWindowsByDevice,
+            Map<String, GapFill> gapFillsByDevice
     ) {
+    }
+
+    /** reading_key's identity of one reading: the same on both paths when timestamps match (spike S1b). */
+    private record ReadingId(String itemId, LocalDateTime itemTs) {
+    }
+
+    /** The copy of a reading that was stored first (from this batch or an earlier one). */
+    private record StoredCopy(String source, @Nullable Double numValue, @Nullable String strValue,
+                              @Nullable Integer quality) {
+    }
+
+    /** Readings stored from DATALOGGER while the MQTT path was down, per device (for GAP_FILLED). */
+    record GapFill(int rows, Instant from, Instant to, @Nullable Long minSeq, @Nullable Long maxSeq) {
+        GapFill merge(GapFill o) {
+            return new GapFill(rows + o.rows,
+                    from.isBefore(o.from) ? from : o.from,
+                    to.isAfter(o.to) ? to : o.to,
+                    minSeq == null ? o.minSeq : (o.minSeq == null ? minSeq : Math.min(minSeq, o.minSeq)),
+                    maxSeq == null ? o.maxSeq : (o.maxSeq == null ? maxSeq : Math.max(maxSeq, o.maxSeq)));
+        }
     }
 
     private final DataLoggerProperties props;
@@ -172,6 +204,8 @@ public class TelemetryIngestor {
     private final AtomicLong totalRowsIngested = new AtomicLong();
     private final AtomicLong totalUnknownDeadLettered = new AtomicLong();
     private final AtomicLong totalDeduplicated = new AtomicLong();
+    /** Gap fills since the MQTT path went down; logged as GAP_FILLED once it is back. Only touched after commit. */
+    private final Map<String, GapFill> openGapFills = new TreeMap<>();
 
     @Autowired
     public TelemetryIngestor(
@@ -302,10 +336,11 @@ public class TelemetryIngestor {
             totalRowsIngested.addAndGet(r.claimedRows());
             totalUnknownDeadLettered.addAndGet(r.unknownRows());
             totalDeduplicated.addAndGet(r.deduplicatedRows());
+            recordGapFills(payload.gapFillsByDevice());
 
-            log.info("INGEST_BATCH rows={} snapshots={} unknown={} dedup={} table={}",
+            logAt(r.notable(), "INGEST_BATCH rows={} snapshots={} unknown={} dedup={} late={} table={}",
                     r.claimedRows(), r.snapshotsWritten(), r.unknownRows(), r.deduplicatedRows(),
-                    props.influxTable());
+                    r.lateRows(), props.influxTable());
 
             if (healthMonitor != null) {
                 long pendingAfter = queryPendingCountSafely();
@@ -338,39 +373,56 @@ public class TelemetryIngestor {
 
     private @Nullable BatchCommitPayload executeBatchInTransaction() {
         // shortcut: no batch limit in phase 1, add LIMIT 500 per §11 for production
-        String claimSql = skipLockedSupported
-                ? "SELECT id, item_id, num_value, str_value, quality, item_ts, inserted_at "
-                        + "FROM telemetry_landing WHERE ingested_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED"
-                : "SELECT id, item_id, num_value, str_value, quality, item_ts, inserted_at "
-                        + "FROM telemetry_landing WHERE ingested_at IS NULL ORDER BY id FOR UPDATE";
+        // Reorder window: leave rows younger than reorder-window-ms for the next tick, so the MQTT and
+        // DataLogger copies of a reading (and a gap-filling reading and its neighbours) are claimed together.
+        boolean useWindow = props.reorderWindowMs() > 0;
+        String claimSql = "SELECT id, source, item_id, num_value, str_value, quality, item_ts, inserted_at "
+                + "FROM telemetry_landing WHERE ingested_at IS NULL"
+                + (useWindow ? " AND inserted_at <= ?" : "")
+                + " ORDER BY id FOR UPDATE" + (skipLockedSupported ? " SKIP LOCKED" : "");
+        Object[] claimArgs = useWindow
+                ? new Object[] {Timestamp.from(clock.instant().minusMillis(props.reorderWindowMs()))}
+                : new Object[0];
+        // Sampled once per batch: DATALOGGER readings stored while MQTT is down are gap fills.
+        boolean mqttDown = healthMonitor != null
+                && healthMonitor.getPathState(PipelineHealthMonitor.PathName.LIVE) == PipelineHealthMonitor.PathState.DOWN;
 
         List<LandingRow> claimed = jdbcTemplate.query(claimSql, (rs, rowNum) -> new LandingRow(
                 rs.getLong("id"),
+                rs.getString("source") != null ? rs.getString("source") : "DATALOGGER",
                 rs.getString("item_id"),
                 rs.getObject("num_value") != null ? ((Number) rs.getObject("num_value")).doubleValue() : null,
                 rs.getString("str_value"),
                 rs.getObject("quality") != null ? ((Number) rs.getObject("quality")).intValue() : null,
                 rs.getObject("item_ts", LocalDateTime.class),
-                rs.getTimestamp("inserted_at")));
+                rs.getTimestamp("inserted_at")), claimArgs);
 
         if (claimed.isEmpty()) {
             return null;
         }
 
+        // Cross-path duplicate check (design §4.3): the first stored copy of (item_id, item_ts) wins.
+        Set<Long> duplicateIds = markDuplicates(claimed, retryAttempt > 0 || claimed.size() >= NOTABLE_BATCH_ROWS);
+
+        // Retrying after a failure, or a big backlog: this batch is a drain worth showing at INFO.
+        boolean notable = retryAttempt > 0 || claimed.size() >= NOTABLE_BATCH_ROWS;
         List<UnknownItemRow> unknownRows = new ArrayList<>();
         Map<DedupKey, ParsedReading> deduplicated = new LinkedHashMap<>();
-        Map<String, Integer> dedupCountsByDevice = new TreeMap<>();
+        int sameTagSameTs = 0;
 
         for (LandingRow row : claimed) {
+            if (duplicateIds.contains(row.id())) {
+                continue;
+            }
             ParsedItemId parsedId = parseItemId(row.itemId());
             if (parsedId == null) {
-                log.warn("UNKNOWN_ITEM id={} item_id={} reason=INVALID_ITEM_ID", row.id(), row.itemId());
+                log.debug("UNKNOWN_ITEM id={} item_id={} reason=INVALID_ITEM_ID", row.id(), row.itemId());
                 unknownRows.add(toUnknownRow(row, "INVALID_ITEM_ID"));
                 continue;
             }
             DeviceKey deviceKey = parsedId.deviceKey();
             if (registryCache.findByDeviceKey(deviceKey).isEmpty()) {
-                log.warn("UNKNOWN_ITEM id={} item_id={} reason=UNREGISTERED_DEVICE", row.id(), row.itemId());
+                log.debug("UNKNOWN_ITEM id={} item_id={} reason=UNREGISTERED_DEVICE", row.id(), row.itemId());
                 unknownRows.add(toUnknownRow(row, "UNREGISTERED_DEVICE"));
                 continue;
             }
@@ -379,34 +431,52 @@ public class TelemetryIngestor {
             boolean goodQuality = row.quality() == null || (row.quality() & 0xC0) == 0xC0;
             Object value = goodQuality ? resolveValue(row.numValue(), row.strValue()) : null;
             if (goodQuality && value == null) {
-                log.warn("UNKNOWN_ITEM id={} item_id={} reason=EMPTY_VALUE", row.id(), row.itemId());
+                log.debug("UNKNOWN_ITEM id={} item_id={} reason=EMPTY_VALUE", row.id(), row.itemId());
                 unknownRows.add(toUnknownRow(row, "EMPTY_VALUE"));
                 continue;
             }
 
             ParsedReading reading = new ParsedReading(
-                    row.id(), deviceKey, parsedId.tagName(), value, goodQuality, timestampMs);
+                    row.id(), row.source(), deviceKey, parsedId.tagName(), value, goodQuality, timestampMs);
+            // Two different item ids naming the same tag (e.g. with and without the group): keep one.
             DedupKey dedupKey = new DedupKey(deviceKey, timestampMs, parsedId.tagName());
-            if (deduplicated.put(dedupKey, reading) != null) {
-                dedupCountsByDevice.merge(deviceKey.fullName(), 1, Integer::sum);
+            if (deduplicated.putIfAbsent(dedupKey, reading) != null) {
+                sameTagSameTs++;
             }
         }
 
         if (!unknownRows.isEmpty()) {
             writeUnknownItemsDeadLetter(unknownRows);
+            // One line per device and reason instead of one per row; the rows are in the dead-letter file.
+            Map<String, Integer> unknownByDeviceAndReason = new TreeMap<>();
+            for (UnknownItemRow u : unknownRows) {
+                unknownByDeviceAndReason.merge(devicePrefix(u.itemId()) + " reason=" + u.reason(), 1, Integer::sum);
+            }
+            unknownByDeviceAndReason.forEach((key, count) -> log.warn(
+                    "UNKNOWN_ITEM device={} rows={} (not stored in InfluxDB, kept in {})",
+                    key, count, unknownItemDeadLetterFile));
         }
 
-        int totalDedup = 0;
-        for (Map.Entry<String, Integer> entry : dedupCountsByDevice.entrySet()) {
-            totalDedup += entry.getValue();
-            log.info("DEDUP_SKIPPED source=DATALOGGER_SF device={} rows={}", entry.getKey(), entry.getValue());
-        }
+        int totalDedup = duplicateIds.size() + sameTagSameTs;
 
         List<ParsedReading> sortedReadings = new ArrayList<>(deduplicated.values());
         sortedReadings.sort(Comparator
                 .comparing((ParsedReading r) -> r.deviceKey().fullName())
                 .thenComparingLong(ParsedReading::timestampMs)
                 .thenComparingLong(ParsedReading::id));
+
+        Map<String, GapFill> gapFills = new TreeMap<>();
+        if (mqttDown) {
+            for (ParsedReading r : sortedReadings) {
+                if (!"DATALOGGER".equals(r.source())) {
+                    continue;
+                }
+                Instant ts = Instant.ofEpochMilli(r.timestampMs());
+                Long seq = "seq".equals(r.tagName()) && r.value() instanceof Number n ? n.longValue() : null;
+                gapFills.merge(r.deviceKey().fullName(),
+                        new GapFill("seq".equals(r.tagName()) ? 1 : 0, ts, ts, seq, seq), GapFill::merge);
+            }
+        }
 
         Map<DeviceTsKey, List<TagReading>> grouped = new LinkedHashMap<>();
         for (ParsedReading r : sortedReadings) {
@@ -422,6 +492,8 @@ public class TelemetryIngestor {
         Map<String, Long> latestSeqByDevice = new LinkedHashMap<>();
         Map<String, Set<Long>> seqSetByDevice = new LinkedHashMap<>();
         int staleReplays = 0;
+        Map<String, int[]> staleRowsByDevice = new TreeMap<>();
+        Map<String, Instant[]> staleRangeByDevice = new TreeMap<>();
 
         Instant evalNow = clock.instant();
 
@@ -458,8 +530,10 @@ public class TelemetryIngestor {
                 if (!replayFields.isEmpty()) {
                     influxRows.add(new IngestRow(deviceKey, mode, replayFields, timestampMs, meta));
                 }
-                log.info("INGEST_STALE_NO_ALERT device={} ts={} tags={}",
-                        deviceKey.fullName(), readingTs, readings.stream().map(TagReading::tagName).toList());
+                String staleDevice = deviceKey.fullName();
+                staleRowsByDevice.computeIfAbsent(staleDevice, k -> new int[1])[0] += readings.size();
+                staleRangeByDevice.merge(staleDevice, new Instant[] {readingTs, readingTs}, (a, b) -> new Instant[] {
+                        a[0].isBefore(b[0]) ? a[0] : b[0], a[1].isAfter(b[1]) ? a[1] : b[1]});
                 continue;
             }
 
@@ -475,10 +549,17 @@ public class TelemetryIngestor {
             }
         }
 
+        int lateRowsTotal = 0;
         for (Map.Entry<String, Integer> entry : lateRowsByDevice.entrySet()) {
+            lateRowsTotal += entry.getValue();
             log.info("INGEST_LATE_DATA {} rows={} oldest={}",
                     entry.getKey(), entry.getValue(), oldestLateByDevice.get(entry.getKey()));
         }
+        boolean notableBatch = notable || lateRowsTotal > 0;
+        // Stored in InfluxDB, but older than the device's newest snapshot, so no alert evaluation.
+        staleRowsByDevice.forEach((device, rows) -> logAt(notableBatch,
+                "INGEST_STALE_NO_ALERT device={} rows={} from={} to={}",
+                device, rows[0], staleRangeByDevice.get(device)[0], staleRangeByDevice.get(device)[1]));
 
         influxDb.writeSnapshotsSync(props.influxTable(), influxRows);
 
@@ -500,12 +581,13 @@ public class TelemetryIngestor {
 
         Timestamp ingestedTs = Timestamp.from(clock.instant());
         jdbcTemplate.batchUpdate(
-                "UPDATE telemetry_landing SET ingested_at = ? WHERE id = ?",
+                "UPDATE telemetry_landing SET ingested_at = ?, duplicate = ? WHERE id = ?",
                 claimed,
                 claimed.size(),
                 (ps, row) -> {
                     ps.setTimestamp(1, ingestedTs);
-                    ps.setLong(2, row.id());
+                    ps.setBoolean(2, duplicateIds.contains(row.id()));
+                    ps.setLong(3, row.id());
                 });
 
         if ("BEFORE_COMMIT".equalsIgnoreCase(effectiveCrashPoint())) {
@@ -528,8 +610,160 @@ public class TelemetryIngestor {
                 totalDedup,
                 influxRows.size(),
                 staleReplays,
-                false);
-        return new BatchCommitPayload(stage, result, latestSeqByDevice, seqWindows);
+                false,
+                lateRowsTotal,
+                notableBatch);
+        return new BatchCommitPayload(stage, result, latestSeqByDevice, seqWindows, gapFills);
+    }
+
+    /**
+     * Records every new reading in {@code reading_key} and returns the ids of claimed rows that are a
+     * second copy of an already stored reading (earlier in this batch, or in an earlier batch). Claimed rows
+     * are in id order, so the copy that landed first wins. Inside the batch transaction: a rollback also
+     * rolls back the keys.
+     */
+    private Set<Long> markDuplicates(List<LandingRow> claimed, boolean notable) {
+        Map<ReadingId, StoredCopy> stored = loadStoredCopies(claimed);
+        Set<Long> duplicateIds = new java.util.HashSet<>();
+        List<LandingRow> newKeys = new ArrayList<>();
+        Map<String, Integer> skippedBySourceAndDevice = new TreeMap<>();
+        Map<String, int[]> mismatchCountByItem = new TreeMap<>();
+        Map<String, String> mismatchExampleByItem = new TreeMap<>();
+
+        for (LandingRow row : claimed) {
+            ReadingId key = new ReadingId(row.itemId(), row.itemTs());
+            StoredCopy first = stored.get(key);
+            if (first == null) {
+                stored.put(key, new StoredCopy(row.source(), row.numValue(), row.strValue(), row.quality()));
+                newKeys.add(row);
+                continue;
+            }
+            duplicateIds.add(row.id());
+            skippedBySourceAndDevice.merge(row.source() + " device=" + devicePrefix(row.itemId()), 1, Integer::sum);
+            if (!sameReading(first, row)) {
+                mismatchCountByItem.computeIfAbsent(row.itemId(), k -> new int[1])[0]++;
+                mismatchExampleByItem.putIfAbsent(row.itemId(), "item_ts=" + row.itemTs()
+                        + " kept=" + first.source() + ":" + describe(first.numValue(), first.strValue(), first.quality())
+                        + " skipped=" + row.source() + ":" + describe(row.numValue(), row.strValue(), row.quality()));
+            }
+        }
+
+        if (!newKeys.isEmpty()) {
+            // A primary-key violation here means a concurrent writer: the batch rolls back and retries.
+            jdbcTemplate.batchUpdate(
+                    "INSERT INTO reading_key (item_id, item_ts, source, landing_id) VALUES (?, ?, ?, ?)",
+                    newKeys, newKeys.size(), (ps, row) -> {
+                        ps.setString(1, row.itemId());
+                        ps.setObject(2, row.itemTs());
+                        ps.setString(3, row.source());
+                        ps.setLong(4, row.id());
+                    });
+        }
+
+        // Steady state: every reading has a second copy, so this is DEBUG unless the batch is a drain.
+        skippedBySourceAndDevice.forEach((key, count) ->
+                logAt(notable, "DEDUP_SKIPPED source={} rows={}", key, count));
+        mismatchCountByItem.forEach((itemId, count) -> log.warn(
+                "DEDUP_VALUE_MISMATCH item_id={} rows={} {} (first copy kept; both rows stay in telemetry_landing)",
+                itemId, count[0], mismatchExampleByItem.get(itemId)));
+        return duplicateIds;
+    }
+
+    /** Already stored copies of the claimed readings, read from reading_key (one query per batch). */
+    private Map<ReadingId, StoredCopy> loadStoredCopies(List<LandingRow> claimed) {
+        Set<String> itemIds = new TreeSet<>();
+        LocalDateTime minTs = null;
+        LocalDateTime maxTs = null;
+        for (LandingRow row : claimed) {
+            itemIds.add(row.itemId());
+            minTs = minTs == null || row.itemTs().isBefore(minTs) ? row.itemTs() : minTs;
+            maxTs = maxTs == null || row.itemTs().isAfter(maxTs) ? row.itemTs() : maxTs;
+        }
+        // shortcut: one IN list per batch (fine for the 4-asset demo), chunk it once batches are limited (§11)
+        String placeholders = String.join(",", java.util.Collections.nCopies(itemIds.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(minTs);
+        args.add(maxTs);
+        args.addAll(itemIds);
+        Map<ReadingId, StoredCopy> stored = new java.util.HashMap<>();
+        jdbcTemplate.query(
+                "SELECT rk.item_id, rk.item_ts, rk.source, tl.num_value, tl.str_value, tl.quality "
+                        + "FROM reading_key rk LEFT JOIN telemetry_landing tl ON tl.id = rk.landing_id "
+                        + "WHERE rk.item_ts BETWEEN ? AND ? AND rk.item_id IN (" + placeholders + ")",
+                rs -> {
+                    stored.put(
+                            new ReadingId(rs.getString(1), rs.getObject(2, LocalDateTime.class)),
+                            new StoredCopy(rs.getString(3),
+                                    rs.getObject(4) != null ? ((Number) rs.getObject(4)).doubleValue() : null,
+                                    rs.getString(5),
+                                    rs.getObject(6) != null ? ((Number) rs.getObject(6)).intValue() : null));
+                },
+                args.toArray());
+        return stored;
+    }
+
+    /**
+     * Whether two copies carry the same reading. DataLogger writes values as text with about 6 significant
+     * digits (33.2627 vs MQTT 33.2626991), so numbers match within a relative 1e-5.
+     */
+    static boolean sameReading(StoredCopy first, LandingRow second) {
+        boolean goodA = first.quality() == null || (first.quality() & 0xC0) == 0xC0;
+        boolean goodB = second.quality() == null || (second.quality() & 0xC0) == 0xC0;
+        if (goodA != goodB) {
+            return false;
+        }
+        if (!goodA) {
+            return true;
+        }
+        if (first.numValue() == null && first.strValue() == null) {
+            return true; // the first copy's landing row is gone (housekeeping): nothing to compare
+        }
+        return sameValue(resolveValue(first.numValue(), first.strValue()),
+                resolveValue(second.numValue(), second.strValue()));
+    }
+
+    static boolean sameValue(@Nullable Object a, @Nullable Object b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        Double da = asNumber(a);
+        Double db = asNumber(b);
+        if (da != null && db != null) {
+            double scale = Math.max(1.0, Math.max(Math.abs(da), Math.abs(db)));
+            return Math.abs(da - db) <= 1e-5 * scale;
+        }
+        return String.valueOf(a).trim().equalsIgnoreCase(String.valueOf(b).trim());
+    }
+
+    private static @Nullable Double asNumber(Object v) {
+        if (v instanceof Number n) {
+            return n.doubleValue();
+        }
+        if (v instanceof Boolean b) {
+            return b ? 1.0 : 0.0;
+        }
+        return null;
+    }
+
+    private static String describe(@Nullable Double num, @Nullable String str, @Nullable Integer quality) {
+        Object value = num != null ? num : str;
+        return quality != null && (quality & 0xC0) != 0xC0 ? "bad(" + quality + ")" : String.valueOf(value);
+    }
+
+    /** After commit: collect gap fills while MQTT is down, log them once it is back. */
+    private synchronized void recordGapFills(Map<String, GapFill> batchGapFills) {
+        batchGapFills.forEach((device, fill) -> openGapFills.merge(device, fill, GapFill::merge));
+        boolean mqttDown = healthMonitor != null
+                && healthMonitor.getPathState(PipelineHealthMonitor.PathName.LIVE) == PipelineHealthMonitor.PathState.DOWN;
+        if (mqttDown || openGapFills.isEmpty()) {
+            return;
+        }
+        openGapFills.forEach((device, fill) -> log.info(
+                "GAP_FILLED device={} from={} to={} seq={}..{} seq_rows={} source=DATALOGGER",
+                device, fill.from(), fill.to(),
+                fill.minSeq() != null ? fill.minSeq() : "-", fill.maxSeq() != null ? fill.maxSeq() : "-",
+                fill.rows()));
+        openGapFills.clear();
     }
 
     private void writeUnknownItemsDeadLetter(List<UnknownItemRow> unknownRows) {
@@ -562,10 +796,34 @@ public class TelemetryIngestor {
         }
     }
 
+    private static void logAt(boolean info, String format, Object... args) {
+        if (info) {
+            log.info(format, args);
+        } else {
+            log.debug(format, args);
+        }
+    }
+
+    private static String devicePrefix(@Nullable String itemId) {
+        if (itemId == null || itemId.isBlank()) {
+            return "?";
+        }
+        String[] parts = itemId.trim().split("\\.");
+        return parts.length >= 2 ? parts[0] + "." + parts[1] : parts[0];
+    }
+
+    /**
+     * Backlog for the health monitor: pending rows older than the reorder window (ready but not yet ingested).
+     * Rows inside the window are normal waiting, not a backlog (~200 in the 4-asset demo).
+     */
     private long queryPendingCountSafely() {
         try {
-            Long pending = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM telemetry_landing WHERE ingested_at IS NULL", Long.class);
+            Long pending = props.reorderWindowMs() > 0
+                    ? jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM telemetry_landing WHERE ingested_at IS NULL AND inserted_at <= ?",
+                            Long.class, Timestamp.from(clock.instant().minusMillis(props.reorderWindowMs())))
+                    : jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM telemetry_landing WHERE ingested_at IS NULL", Long.class);
             return pending != null ? pending : 0L;
         } catch (Exception ignored) {
             return 0L;

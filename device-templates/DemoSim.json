@@ -1,0 +1,45 @@
+{
+  "deviceType" : "DemoSim",
+  "description" : "Data-loss demo asset (Kepware Simulator): seq counter, temperature crossing 80, pressure",
+  "driver" : "Simulator",
+  "deviceModel" : 0,
+  "requiresDeviceAddress" : false,
+  "defaultTagGroup" : "Monitored",
+  "defaultPublishMode" : "CYCLE",
+  "defaultScanRateMs" : 500,
+  "metrics" : {
+    "seq" : {
+      "tagName" : "seq",
+      "address" : "RAMP(1000,0,2147483647,1)",
+      "dataType" : 8,
+      "readWriteAccess" : 0,
+      "scanRateMs" : 500,
+      "deadbandPercent" : 0.0,
+      "unit" : null,
+      "description" : "+1 per second; proves no gaps and no duplicates"
+    },
+    "temperature" : {
+      "tagName" : "temperature",
+      "address" : "SINE(1000,20,90,0.05,0)",
+      "dataType" : 8,
+      "readWriteAccess" : 0,
+      "scanRateMs" : 500,
+      "deadbandPercent" : 0.0,
+      "unit" : "C",
+      "description" : "Crosses 80 now and then (alert rule temperature > 80)"
+    },
+    "pressure" : {
+      "tagName" : "pressure",
+      "address" : "RANDOM(1000,1,10)",
+      "dataType" : 8,
+      "readWriteAccess" : 0,
+      "scanRateMs" : 500,
+      "deadbandPercent" : 0.0,
+      "unit" : "bar",
+      "description" : "Random 1-10"
+    }
+  },
+  "deviceScanMode" : 2,
+  "deviceScanRateMs" : 500,
+  "sendEveryScan" : false
+}

@@ -101,7 +101,6 @@ public class DurabilityController {
         Map<String, Object> telemetry = new LinkedHashMap<>();
         telemetry.put("influxDbEnabled", influxDbTelemetry.isEnabled());
         telemetry.put("messagesReceived", telemetryProcessor.getMessagesReceived());
-        telemetry.put("skippedIncomplete", telemetryProcessor.getSkippedIncomplete());
         telemetry.put("rawDeadLettered", telemetryProcessor.getRawDeadLettered());
         telemetry.put("syncLagMs", telemetryProcessor.getSyncLagMs());
         telemetry.put("cycleWrites", influxDbTelemetry.getCycleWrites());

@@ -63,6 +63,9 @@ import com.influxdb.v3.client.write.WritePrecision;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -85,6 +88,7 @@ import org.springframework.web.context.WebApplicationContext;
         "alerts.late-threshold-seconds=60",
         "datalogger.enabled=false"
 })
+@ExtendWith(OutputCaptureExtension.class)
 class TelemetryIngestorTest {
 
     @TempDir
@@ -149,19 +153,7 @@ class TelemetryIngestorTest {
     @BeforeEach
     void setUp() throws IOException {
         mockMvc = MockMvcBuilders.webAppContextSetup(webApplicationContext).build();
-        jdbcTemplate.execute("""
-                CREATE TABLE IF NOT EXISTS telemetry_landing (
-                  id           bigserial PRIMARY KEY,
-                  item_id      text        NOT NULL,
-                  num_value    double precision,
-                  str_value    text,
-                  quality      integer,
-                  item_ts      timestamp(3) NOT NULL,
-                  inserted_at  timestamp with time zone NOT NULL DEFAULT now(),
-                  ingested_at  timestamp with time zone
-                )
-                """);
-        jdbcTemplate.execute("TRUNCATE TABLE telemetry_landing");
+        LandingTestSchema.createAndTruncate(jdbcTemplate);
         alertEventRepository.deleteAll();
         externalMqttOutboxRepository.deleteAll();
 
@@ -198,7 +190,7 @@ class TelemetryIngestorTest {
 
         DataLoggerProperties dlProps = new DataLoggerProperties(
                 true, 1000L, "device_telemetry_v2", "UTC", unknownItemsDlq.toString(),
-                500L, 30_000L, true, 10_000L, 15L);
+                500L, 30_000L, true, 10_000L, 15L, 0L);
         healthMonitor = new PipelineHealthMonitor(dlProps, jdbcTemplate, liveSnapshotCache, ingestorSnapshotCache);
         ingestor = new TelemetryIngestor(
                 dlProps,
@@ -223,7 +215,7 @@ class TelemetryIngestorTest {
 
         insertLanding("DEMO01.DEMO01.Monitored.seq", 51.0, null, 192, t1);
         insertLanding("DEMO01.DEMO01.Monitored.temperature", 70.0, null, 192, t1);
-        // Duplicate at same (device, ts, tag) from S&F replay
+        // Second copy of the same (item_id, item_ts), e.g. a Store & Forward replay: the first copy wins
         insertLanding("DEMO01.DEMO01.Monitored.temperature", 72.5, null, 192, t1);
         insertLanding("DEMO01.DEMO01.Monitored.pressure", null, "33.5", 192, t1);
         // Bad quality reading at t2: temperature omitted, listed in bad_quality_tags
@@ -244,13 +236,104 @@ class TelemetryIngestorTest {
         String line1 = written.get(0).toLineProtocol(WritePrecision.MS);
         assertThat(line1).startsWith(
                 "device_telemetry_v2,channel=DEMO01,device=DEMO01,device_name=Demo\\ Pump\\ 1,device_type=Pump,publish_mode=CYCLE,serial_number=DEMO01 ");
-        assertThat(line1).contains("seq=51").contains("temperature=72.5").contains("pressure=33.5");
+        assertThat(line1).contains("seq=51").contains("temperature=70").contains("pressure=33.5");
         assertThat(line1).doesNotContain("bad_quality_tags");
 
         String line2 = written.get(1).toLineProtocol(WritePrecision.MS);
         assertThat(line2).contains("seq=52").contains("pressure=33.5")
                 .contains("bad_quality_tags=\"temperature\"");
         assertThat(line2).doesNotContain("temperature=");
+    }
+
+    @Test
+    void crossPathCopyInALaterBatchIsSkippedAndStoredOnce() {
+        Instant t1 = Instant.parse("2026-12-15T10:00:00Z");
+        long mqttId = insertLandingFrom("MQTT", "DEMO01.DEMO01.Monitored.seq", 51.0, null, 192, t1);
+        assertThat(ingestor.ingestOnce().deduplicatedRows()).isZero();
+
+        // DataLogger copy of the same reading lands later (text value, like Kepware writes it)
+        long dlId = insertLandingFrom("DATALOGGER", "DEMO01.DEMO01.Monitored.seq", null, "51", 192, t1);
+        IngestResult second = ingestor.ingestOnce();
+
+        assertThat(second.claimedRows()).isEqualTo(1);
+        assertThat(second.deduplicatedRows()).isEqualTo(1);
+        assertThat(second.snapshotsWritten()).isZero();
+        assertThat(countPendingLanding()).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT duplicate FROM telemetry_landing WHERE id = ?", Boolean.class, mqttId)).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT duplicate FROM telemetry_landing WHERE id = ?", Boolean.class, dlId)).isTrue();
+        assertThat(jdbcTemplate.queryForList("SELECT source FROM reading_key", String.class))
+                .containsExactly("MQTT");
+    }
+
+    @Test
+    void bothCopiesInOneBatchFirstLandedWinsAndOthersStillStore() {
+        Instant t1 = Instant.parse("2026-12-15T10:00:00Z");
+        Instant t2 = Instant.parse("2026-12-15T10:00:00.500Z");
+        insertLandingFrom("DATALOGGER", "DEMO01.DEMO01.Monitored.temperature", null, "33.2627", 192, t1);
+        insertLandingFrom("MQTT", "DEMO01.DEMO01.Monitored.temperature", 33.2626991, null, 192, t1);
+        // A DataLogger-only sample at another time is a different reading, not a duplicate
+        insertLandingFrom("DATALOGGER", "DEMO01.DEMO01.Monitored.temperature", null, "33.2627", 192, t2);
+
+        IngestResult result = ingestor.ingestOnce();
+
+        assertThat(result.deduplicatedRows()).isEqualTo(1);
+        assertThat(result.snapshotsWritten()).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT source FROM reading_key WHERE item_ts = ?", String.class,
+                LocalDateTime.ofInstant(t1, ZoneOffset.UTC))).isEqualTo("DATALOGGER");
+    }
+
+    @Test
+    void valuesMatchAcrossPathsDespiteDataLoggerTextPrecision() {
+        assertThat(TelemetryIngestor.sameValue(33.2626991, 33.2627)).isTrue();
+        assertThat(TelemetryIngestor.sameValue(1082.0, 1082.0)).isTrue();
+        assertThat(TelemetryIngestor.sameValue(Boolean.TRUE, 1.0)).isTrue();
+        assertThat(TelemetryIngestor.sameValue(70.0, 72.5)).isFalse();
+        assertThat(TelemetryIngestor.sameValue("RUN", "run")).isTrue();
+        assertThat(TelemetryIngestor.sameValue("RUN", "STOP")).isFalse();
+    }
+
+    @Test
+    void reorderWindowLeavesFreshRowsForTheNextTick() {
+        TelemetryIngestor windowed = new TelemetryIngestor(
+                new DataLoggerProperties(true, 1000L, "device_telemetry_v2", "UTC",
+                        unknownItemsDlq.toString(), 500L, 30_000L, true, 10_000L, 15L, 2000L),
+                DemoProperties.defaults(), jdbcTemplate, transactionTemplate, registryCache,
+                ingestorSnapshotCache, influxService, alertEvaluationService, alertProperties,
+                objectMapper, healthMonitor, null);
+        // Earlier than every other test's readings: alert evaluation remembers the newest time per asset.
+        Instant now = Instant.parse("2026-12-01T00:00:00Z");
+        windowed.setClock(Clock.fixed(now, ZoneOffset.UTC));
+        insertLanding("DEMO01.DEMO01.Monitored.seq", 1.0, null, 192, now.minusSeconds(10)); // landed 10 s ago
+        jdbcTemplate.update(
+                "INSERT INTO telemetry_landing (item_id, num_value, quality, item_ts, inserted_at) VALUES (?, ?, ?, ?, ?)",
+                "DEMO01.DEMO01.Monitored.seq", 2.0, 192, LocalDateTime.ofInstant(now, ZoneOffset.UTC),
+                Timestamp.from(now.minusMillis(500))); // landed 0.5 s ago
+
+        assertThat(windowed.ingestOnce().claimedRows()).isEqualTo(1);
+        assertThat(countPendingLanding()).isEqualTo(1);
+
+        windowed.setClock(Clock.fixed(now.plusSeconds(2), ZoneOffset.UTC));
+        assertThat(windowed.ingestOnce().claimedRows()).isEqualTo(1);
+        assertThat(countPendingLanding()).isZero();
+    }
+
+    @Test
+    void dataLoggerReadingsStoredWhileMqttIsDownAreReportedAsGapFilled(CapturedOutput output) {
+        healthMonitor.onMqttDisconnected("MQTT_CONNECTION_LOST");
+        Instant t1 = Instant.parse("2026-12-15T10:00:00Z");
+        insertLandingFrom("DATALOGGER", "DEMO01.DEMO01.Monitored.seq", null, "51", 192, t1);
+        insertLandingFrom("DATALOGGER", "DEMO01.DEMO01.Monitored.seq", null, "52", 192, t1.plusSeconds(1));
+        ingestor.ingestOnce();
+        assertThat(output.getOut()).doesNotContain("GAP_FILLED");
+
+        healthMonitor.onMqttConnected();
+        insertLandingFrom("MQTT", "DEMO01.DEMO01.Monitored.seq", 53.0, null, 192, t1.plusSeconds(2));
+        ingestor.ingestOnce();
+        assertThat(output.getOut()).contains("GAP_FILLED device=DEMO01.DEMO01")
+                .contains("seq=51..52 seq_rows=2 source=DATALOGGER");
     }
 
     @Test
@@ -335,7 +418,7 @@ class TelemetryIngestorTest {
                 mockInfluxClient);
         TelemetryIngestor failingDlqIngestor = new TelemetryIngestor(
                 new DataLoggerProperties(true, 1000L, "device_telemetry_v2", "UTC",
-                        unknownItemsDlq.toString(), 500L, 30_000L, true, 10_000L, 15L),
+                        unknownItemsDlq.toString(), 500L, 30_000L, true, 10_000L, 15L, 0L),
                 DemoProperties.defaults(), jdbcTemplate, transactionTemplate, registryCache,
                 ingestorSnapshotCache, unwritableInflux, alertEvaluationService, alertProperties,
                 objectMapper, healthMonitor, null);
@@ -476,7 +559,7 @@ class TelemetryIngestorTest {
         Path blockedDir = Files.createDirectory(tempDir.resolve("blocked-unknown-dir"));
         TelemetryIngestor blockedIngestor = new TelemetryIngestor(
                 new DataLoggerProperties(true, 1000L, "device_telemetry_v2", "UTC",
-                        blockedDir.toString(), 500L, 30_000L, true, 10_000L, 15L),
+                        blockedDir.toString(), 500L, 30_000L, true, 10_000L, 15L, 0L),
                 DemoProperties.defaults(), jdbcTemplate, transactionTemplate, registryCache,
                 ingestorSnapshotCache, influxService, alertEvaluationService, alertProperties,
                 objectMapper, healthMonitor, null);
@@ -546,6 +629,17 @@ class TelemetryIngestorTest {
                 itemId, numValue, strValue, quality,
                 LocalDateTime.ofInstant(itemTs, ZoneOffset.UTC),
                 Timestamp.from(itemTs));
+    }
+
+    private long insertLandingFrom(
+            String source, String itemId, Double numValue, String strValue, Integer quality, Instant itemTs) {
+        jdbcTemplate.update(
+                "INSERT INTO telemetry_landing (item_id, num_value, str_value, quality, item_ts, inserted_at, source) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                itemId, numValue, strValue, quality,
+                LocalDateTime.ofInstant(itemTs, ZoneOffset.UTC),
+                Timestamp.from(itemTs), source);
+        return jdbcTemplate.queryForObject("SELECT MAX(id) FROM telemetry_landing", Long.class);
     }
 
     private long countPendingLanding() {

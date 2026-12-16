@@ -25,8 +25,22 @@ public record DeviceTemplate(
         PublishMode defaultPublishMode,
         Integer defaultScanRateMs,
         @Valid
-        Map<String, MetricTemplate> metrics
+        Map<String, MetricTemplate> metrics,
+        // Optional Kepware device Scan Mode (2 = "Request All Data at Scan Rate") and rate. The data-loss demo
+        // needs 2 so the MQTT and DataLogger copies of a reading share one timestamp. null = Kepware default.
+        Integer deviceScanMode,
+        Integer deviceScanRateMs,
+        // Optional IoT item "Send every scan". false = send on change only (needed by the data-loss demo:
+        // with it on, unchanged values are resent with a new time). null = follow the publish mode.
+        Boolean sendEveryScan
 ) {
+    public DeviceTemplate(String deviceType, String description, String driver, Integer deviceModel,
+                          Boolean requiresDeviceAddress, String defaultTagGroup, PublishMode defaultPublishMode,
+                          Integer defaultScanRateMs, Map<String, MetricTemplate> metrics) {
+        this(deviceType, description, driver, deviceModel, requiresDeviceAddress, defaultTagGroup,
+                defaultPublishMode, defaultScanRateMs, metrics, null, null, null);
+    }
+
     public DeviceTemplate {
         deviceModel = deviceModel == null ? 0 : deviceModel;
         requiresDeviceAddress = requiresDeviceAddress != null && requiresDeviceAddress;

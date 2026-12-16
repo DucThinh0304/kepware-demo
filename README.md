@@ -1,8 +1,8 @@
 # kepware
 
-A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing a Kepware server (Configuration API + DataLogger storage path into PostgreSQL and InfluxDB 3 Core + IoT Gateway MQTT live view + SQL querying & CSV export).
+A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing a Kepware server (Configuration API + no-data-loss telemetry ingestion into PostgreSQL and InfluxDB 3 Core + SQL querying & CSV export).
 
-> **Direction:** telemetry is stored through Kepware DataLogger + Store & Forward → PostgreSQL → Spring → InfluxDB. MQTT is used only for the live view. See [docs/datalogger-architecture-v6.md](docs/datalogger-architecture-v6.md) (phase 1 in progress) and [docs/adr/0001-datalogger-storage-path.md](docs/adr/0001-datalogger-storage-path.md).
+> **Direction:** every reading travels two independent paths into one PostgreSQL inbox: Kepware IoT Gateway → Mosquitto → Spring (main path) and Kepware DataLogger + Store & Forward → PostgreSQL (safety net). Spring's `TelemetryIngestor` stores each reading once in InfluxDB and forwards to an external Mosquitto. See [docs/datalogger-architecture-v7.md](docs/datalogger-architecture-v7.md) and [docs/adr/0001-datalogger-storage-path.md](docs/adr/0001-datalogger-storage-path.md).
 
 ## Requirements & Feature Coverage (15 Requirements)
 
@@ -13,7 +13,7 @@ A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing 
 | 3 | Create/Update/Delete group signals and signals based on Asset | Implemented | `SignalController` (`/api/assets/{asset}/signal-groups...`) |
 | 4 | Configure MQTT clients and REST servers in Kepware IoT Gateway | Implemented | `IotGatewayController` (`/api/iot-gateway/...`) |
 | 5 | Configure MQTT clients with `CYCLE` and `ON_CHANGE` modes | Implemented | `IotGatewayService` (`PublishMode`) |
-| 6 | Subscribe to agent callback topics and process messages | Implemented (moving to live view only) | `MqttSubscriberService`, `KepwarePayloadParser`; storage moves to `TelemetryIngestor` (DataLogger → PostgreSQL → InfluxDB) |
+| 6 | Subscribe to agent callback topics and process messages | Implemented (becoming the MQTT inbox into `telemetry_landing`) | `MqttSubscriberService`, `KepwarePayloadParser`, `TelemetryProcessingService`; storage by `TelemetryIngestor` |
 | 7 | Export data from InfluxDB 3 to CSV | Implemented | `CsvExportService`, `GET /api/telemetry/export/csv` |
 | 8 | Read/write OPC-UA tag values via Eclipse Milo | Implemented | `OpcUaController`, `OpcUaClientService` (`/api/opcua/...`) |
 | 9 | Enable or disable assets via OPC-UA write operations | Implemented | `AssetController` (`GET /status`, `PUT /enable`, `PUT /disable` via `_System._Enabled`) |
@@ -34,7 +34,7 @@ A Spring Boot (`4.1.2`, Java `21`) REST API and telemetry pipeline for managing 
 | signal group | tag group | `SignalController` | `SignalService` |
 | signal | tag | `SignalController` | `SignalService` |
 | IoT Gateway MQTT client / REST server / IoT item | same | `IotGatewayController` | `IotGatewayService` |
-| telemetry status / snapshots / SQL query / CSV export | DataLogger → PostgreSQL → InfluxDB 3 | `TelemetryController` | `InfluxDbTelemetryService`, `CsvExportService` (ingestion: `TelemetryIngestor`) |
+| telemetry status / snapshots / SQL query / CSV export | MQTT + DataLogger → PostgreSQL → InfluxDB 3 | `TelemetryController` | `InfluxDbTelemetryService`, `CsvExportService` (ingestion: `TelemetryIngestor`) |
 
 ## IoT Gateway Publish Mode & Telemetry Pipeline
 
@@ -51,9 +51,11 @@ IoT item names come from the tag: `Channel1.Asset001.Temp` becomes `Channel1_Ass
 ```text
 Config CRUD:  Controller -> Service -> Caffeine Cache -> KepwareClient (RetryTemplate) -> Kepware Config API (:57512)
 Onboarding:   OnboardingController -> DeviceOnboardingService -> Kepware Config API + PostgreSQL + DeviceRegistryCache
-Storage:      Kepware DataLogger (Store & Forward) -> PostgreSQL telemetry_landing -> TelemetryIngestor -> DeviceSnapshotCache -> InfluxDB 3 (:8181) / telemetry.lp
+MQTT path:    Kepware IoT Gateway -> Mosquitto (:1883) -> MqttSubscriberService (manual ack after insert) -> PostgreSQL telemetry_landing (+ live-view cache)
+Safety net:   Kepware DataLogger (Store & Forward) -> PostgreSQL telemetry_landing
+Storage:      TelemetryIngestor (dedup by item_id + timestamp) -> DeviceSnapshotCache -> InfluxDB 3 (:8181) / telemetry.lp
 Alerts:       TelemetryIngestor -> AlertEvaluationService (MVEL sandbox, late flag) -> AlertStorageDispatcher -> PostgreSQL (alert_events) & InfluxDB 3 (asset_alerts / alerts.lp)
-Live view:    Kepware IoT Gateway -> Mosquitto (:1883) -> MqttSubscriberService -> live-view cache (not stored)
+External:     TelemetryIngestor -> external_mqtt_outbox -> ExternalMqttBridgeService -> external Mosquitto (:1884)
 Read/Query:   TelemetryController / SqlQueryController (/api/sql/query) / DeadLetterController (/api/dlq) -> InfluxDB 3 / PostgreSQL / CsvFilterService / CsvExportService
 ```
 
@@ -113,7 +115,7 @@ Environmental_Sensor,SN-ENV-001,Cleanroom Sensor North,"temperature;humidity;co2
 ## Documentation & Utilities
 
 - [sample-devices.csv](sample-devices.csv) — Ready-to-upload sample CSV for zero-config device onboarding
-- [docs/datalogger-architecture-v6.md](docs/datalogger-architecture-v6.md) — storage architecture, phases, open questions
+- [docs/datalogger-architecture-v7.md](docs/datalogger-architecture-v7.md) — storage architecture, phases, open questions
 - [docs/demo-data-loss.md](docs/demo-data-loss.md) — 4-asset demo proving no data loss
 - [docs/adr/0001-datalogger-storage-path.md](docs/adr/0001-datalogger-storage-path.md) — why the storage path changed
 - [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md) — architecture & Mermaid flow diagrams
